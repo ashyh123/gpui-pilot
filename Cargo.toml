@@ -1,0 +1,26 @@
+[package]
+name = "gpui-pilot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "gpui-pilot"
+path = "src/bin/gpui_pilot.rs"
+
+[features]
+default = ["gpui"]
+gpui = ["dep:gpui"]
+
+[dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Pinned Zed revision matching patches/gpui-ui-review.patch.
+# To use a patched local checkout, add [patch."https://github.com/zed-industries/zed"]
+# in .cargo/config.toml pointing to your patched vendor/zed directory.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "ef075910c99ce2c8fd07da4174e7c3bb71513f35", optional = true }
