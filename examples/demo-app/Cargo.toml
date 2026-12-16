@@ -1,0 +1,14 @@
+[package]
+name = "gpui-pilot-demo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace so root `cargo test --no-default-features` stays isolated.
+[workspace]
+
+[dependencies]
+gpui-pilot = { path = "../.." }
+gpui = { git = "https://github.com/zed-industries/zed", rev = "ef075910c99ce2c8fd07da4174e7c3bb71513f35" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "ef075910c99ce2c8fd07da4174e7c3bb71513f35", features = ["font-kit", "runtime_shaders"] }

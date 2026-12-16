@@ -15,12 +15,126 @@ pub struct HostSurface {
     pub state: Value,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub window: u64,
+    pub kind: String,
+    pub title: String,
+    pub focused: bool,
+    pub active: bool,
+}
+
 pub trait UiReviewHost: Send + Sync + 'static {
     fn surface(&self, cx: &gpui::App) -> Result<HostSurface, PilotError>;
+
+    fn list_windows(&self, cx: &gpui::App) -> Vec<WindowInfo> {
+        let Ok(surface) = self.surface(cx) else {
+            return Vec::new();
+        };
+        let window = surface.primary.window_id().as_u64();
+        let focused = cx.active_window().is_some_and(|a| a == surface.primary);
+        vec![WindowInfo {
+            window,
+            kind: "primary".to_owned(),
+            title: String::new(),
+            focused,
+            active: true,
+        }]
+    }
+
+    fn surface_for_window(
+        &self,
+        window_id: Option<u64>,
+        cx: &gpui::App,
+    ) -> Result<HostSurface, PilotError> {
+        let surface = self.surface(cx)?;
+        if let Some(id) = window_id {
+            if surface.primary.window_id().as_u64() != id {
+                return Err(PilotError::stale_ref(
+                    "Requested window is no longer available. List windows again.",
+                ));
+            }
+        }
+        Ok(surface)
+    }
+
     fn focus_kind(
         &self,
         view: &gpui::AnyView,
         window: &gpui::Window,
         cx: &gpui::App,
     ) -> &'static str;
+}
+
+/// Zero-boilerplate [`UiReviewHost`] enumerating open GPUI windows via `window_stack()`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SimpleHost;
+
+impl UiReviewHost for SimpleHost {
+    fn surface(&self, cx: &gpui::App) -> Result<HostSurface, PilotError> {
+        let windows = cx.window_stack().unwrap_or_else(|| cx.windows());
+        let primary = windows
+            .into_iter()
+            .next()
+            .ok_or_else(|| PilotError::failed("No open GPUI windows"))?;
+        Ok(HostSurface {
+            primary,
+            overlay: None,
+            state: serde_json::json!({}),
+        })
+    }
+
+    fn list_windows(&self, cx: &gpui::App) -> Vec<WindowInfo> {
+        let active = cx.active_window();
+        cx.window_stack()
+            .unwrap_or_else(|| cx.windows())
+            .into_iter()
+            .enumerate()
+            .map(|(ix, handle)| WindowInfo {
+                window: handle.window_id().as_u64(),
+                kind: if ix == 0 {
+                    "primary".to_owned()
+                } else {
+                    "secondary".to_owned()
+                },
+                title: String::new(),
+                focused: active.is_some_and(|a| a == handle),
+                active: ix == 0,
+            })
+            .collect()
+    }
+
+    fn surface_for_window(
+        &self,
+        window_id: Option<u64>,
+        cx: &gpui::App,
+    ) -> Result<HostSurface, PilotError> {
+        let Some(id) = window_id else {
+            return self.surface(cx);
+        };
+        let handle = cx
+            .window_stack()
+            .unwrap_or_else(|| cx.windows())
+            .into_iter()
+            .find(|h| h.window_id().as_u64() == id)
+            .ok_or_else(|| {
+                PilotError::stale_ref(
+                    "Requested window is no longer available. List windows again.",
+                )
+            })?;
+        Ok(HostSurface {
+            primary: handle,
+            overlay: None,
+            state: serde_json::json!({}),
+        })
+    }
+
+    fn focus_kind(
+        &self,
+        _view: &gpui::AnyView,
+        _window: &gpui::Window,
+        _cx: &gpui::App,
+    ) -> &'static str {
+        "control"
+    }
 }

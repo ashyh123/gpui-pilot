@@ -1,46 +1,527 @@
 //! Native CLI and stdio MCP server for `gpui-pilot`.
 
-use gpui_pilot::client::{Session, SocketClient};
+use gpui_pilot::client::{LazySession, Session, SocketClient};
+use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
-use serde_json::{json, Value};
+use gpui_pilot::protocol::PilotError;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::env;
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
+use std::time::Duration;
+
+const DEFAULT_METHOD: &str = "dev_verify_ui";
+const DEFAULT_OUT_DIR: &str = "target/gpui-pilot";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Subcommand {
+    Shell,
+    Mcp,
+    Doctor,
+    Windows,
+    Snapshot,
+    Screenshot,
+    Find,
+    Click,
+    Hover,
+    Drag,
+    Scroll,
+    Type,
+    Press,
+    Resize,
+    WaitFor,
+}
+
+impl Subcommand {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "shell" => Some(Self::Shell),
+            "mcp" => Some(Self::Mcp),
+            "doctor" => Some(Self::Doctor),
+            "windows" => Some(Self::Windows),
+            "snapshot" => Some(Self::Snapshot),
+            "screenshot" => Some(Self::Screenshot),
+            "find" => Some(Self::Find),
+            "click" => Some(Self::Click),
+            "hover" => Some(Self::Hover),
+            "drag" => Some(Self::Drag),
+            "scroll" => Some(Self::Scroll),
+            "type" => Some(Self::Type),
+            "press" => Some(Self::Press),
+            "resize" => Some(Self::Resize),
+            "wait-for" => Some(Self::WaitFor),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Mcp => "mcp",
+            Self::Doctor => "doctor",
+            Self::Windows => "windows",
+            Self::Snapshot => "snapshot",
+            Self::Screenshot => "screenshot",
+            Self::Find => "find",
+            Self::Click => "click",
+            Self::Hover => "hover",
+            Self::Drag => "drag",
+            Self::Scroll => "scroll",
+            Self::Type => "type",
+            Self::Press => "press",
+            Self::Resize => "resize",
+            Self::WaitFor => "wait-for",
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct SelectorFlags {
+    ref_id: Option<String>,
+    id: Option<String>,
+    role: Option<String>,
+    name: Option<String>,
+    contains: Option<String>,
+    within_id: Option<String>,
+    within_role: Option<String>,
+    selected: Option<bool>,
+    focused: Option<bool>,
+    disabled: Option<bool>,
+    hit: Option<bool>,
+}
+
+impl SelectorFlags {
+    fn has_any(&self) -> bool {
+        self.ref_id.is_some()
+            || self.id.is_some()
+            || self.role.is_some()
+            || self.name.is_some()
+            || self.contains.is_some()
+            || self.within_id.is_some()
+            || self.within_role.is_some()
+            || self.selected.is_some()
+            || self.focused.is_some()
+            || self.disabled.is_some()
+            || self.hit.is_some()
+    }
+
+    fn build_locator(&self) -> Result<Locator, String> {
+        if let Some(ref_id) = &self.ref_id {
+            let loc = Locator::ref_id(ref_id.clone());
+            // Validate no filters were mixed with --ref.
+            let mut mixed = false;
+            mixed |= self.id.is_some()
+                || self.role.is_some()
+                || self.name.is_some()
+                || self.contains.is_some()
+                || self.within_id.is_some()
+                || self.within_role.is_some()
+                || self.selected.is_some()
+                || self.focused.is_some()
+                || self.disabled.is_some()
+                || self.hit.is_some();
+            if mixed {
+                return Err("cannot mix --ref with other selector flags".to_owned());
+            }
+            return Ok(loc);
+        }
+
+        let mut loc = Locator::new();
+        if let Some(v) = &self.id {
+            loc = loc.with_id(v.clone());
+        }
+        if let Some(v) = &self.role {
+            loc = loc.with_role(v.clone());
+        }
+        if let Some(v) = &self.name {
+            loc = loc.with_name(v.clone());
+        }
+        if let Some(v) = &self.contains {
+            loc = loc.with_contains(v.clone());
+        }
+        if let Some(v) = self.selected {
+            loc = loc.selected(v);
+        }
+        if let Some(v) = self.focused {
+            loc = loc.focused(v);
+        }
+        if let Some(v) = self.disabled {
+            loc = loc.disabled(v);
+        }
+        if let Some(v) = self.hit {
+            loc = loc.hit(v);
+        }
+        if self.within_id.is_some() || self.within_role.is_some() {
+            let mut ancestor = Locator::new();
+            if let Some(v) = &self.within_id {
+                ancestor = ancestor.with_id(v.clone());
+            }
+            if let Some(v) = &self.within_role {
+                ancestor = ancestor.with_role(v.clone());
+            }
+            loc = loc.within(ancestor);
+        }
+        // Validate non-empty early.
+        loc.to_value().map_err(|e| e.message)?;
+        Ok(loc)
+    }
+}
 
 struct Config {
+    subcommand: Subcommand,
+    explicit_subcommand: bool,
     socket: Option<PathBuf>,
     method: String,
     out_dir: PathBuf,
-    mcp_mode: bool,
+    window: Option<u64>,
+    json_output: bool,
     help: bool,
+    selector: SelectorFlags,
+    right: bool,
+    double: bool,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    state: String,
+    timeout_secs: f64,
+    positionals: Vec<String>,
 }
 
-fn print_help() {
+fn print_main_help() {
     println!(
-        "Usage: gpui-pilot --socket <path> [--method <name>] [--out <dir>] [--mcp] [--help]\n\
-         \n\
-         Options:\n\
-         \t--socket <path>   Unix socket exposed by the target GPUI app\n\
-         \t--method <name>   JSON-RPC method name (default: dev_verify_ui)\n\
-         \t--out <dir>       Output directory for report.md, steps.json, and PNGs\n\
-         \t--mcp             Run as a stdio MCP JSON-RPC 2.0 server\n\
-         \t--help            Show this help message"
+        "\
+gpui-pilot - Inspect, drive, and automate GPUI desktop applications
+
+USAGE:
+    gpui-pilot [GLOBAL OPTIONS] [SUBCOMMAND] [ARGS]
+    gpui-pilot --socket <path> [--method <name>] [--out <dir>] [--mcp]
+
+GLOBAL OPTIONS:
+    --socket <path>     Unix socket exposed by the target GPUI app
+                        (env: GPUI_PILOT_SOCKET)
+    --method <name>     JSON-RPC method name (default: {DEFAULT_METHOD})
+                        (env: GPUI_PILOT_METHOD)
+    --out <dir>         Output directory for report.md, steps.json, and PNGs
+                        (default: {DEFAULT_OUT_DIR}, env: GPUI_PILOT_OUT)
+    --window <id>       Target a specific window id from `windows`
+    --json              Emit machine-readable JSON output
+    --mcp               Legacy flag equivalent to the `mcp` subcommand
+    -h, --help          Show help (use `<subcommand> --help` for details)
+
+SUBCOMMANDS:
+    doctor              Verify socket connectivity, hello handshake, and windows
+    windows             List open inspectable windows
+    snapshot            Print the settled accessibility tree (no screenshot)
+    screenshot          Capture a composited PNG screenshot and save it
+    find                Find nodes matching a ref or semantic selector
+    click               Click a target node (--right, --double)
+    hover               Hover over a target node
+    drag                Drag from a target node (--dx <f32> --dy <f32>)
+    scroll              Scroll at a target node (--dx <f32> --dy <f32>)
+    type <text>         Type text into the focused input or a target selector
+    press <key>         Send a keystroke (e.g. enter, escape, cmd-w)
+    resize <w> <h>      Resize the active window (320x240..4096x3072)
+    wait-for            Poll until a target reaches a state (--state, --timeout)
+    mcp                 Run as a lazy stdio MCP JSON-RPC 2.0 server
+    shell               Run interactive JSONL shell (default when omitted)
+
+EXAMPLES:
+    gpui-pilot --socket /tmp/app.sock doctor
+    gpui-pilot --socket /tmp/app.sock snapshot
+    gpui-pilot --socket /tmp/app.sock find --role Button --contains Save
+    gpui-pilot --socket /tmp/app.sock click --id save-btn
+    gpui-pilot --socket /tmp/app.sock wait-for --id toast --state visible --timeout 10
+    gpui-pilot --socket /tmp/app.sock --mcp --out target/ui-review"
     );
 }
 
-fn parse_args() -> Result<Config, String> {
-    let mut cfg = Config {
-        socket: None,
-        method: "dev_verify_ui".to_owned(),
-        out_dir: PathBuf::from("target/gpui-pilot"),
-        mcp_mode: false,
-        help: false,
+const SELECTOR_HELP: &str = "\
+SELECTOR OPTIONS:
+    --ref <ref>             Snapshot ref string (cannot be mixed with filters)
+    --id <id>               Match element id
+    --role <role>           Match accessibility role (e.g. Button, TextInput)
+    --name <name>           Match exact accessible name
+    --contains <text>       Match substring in name or value
+    --within-id <id>        Restrict matches to descendants of element id
+    --within-role <role>    Restrict matches to descendants of role
+    --selected[=bool]       Match selected state (default: true when bare flag)
+    --focused[=bool]        Match focused state (default: true when bare flag)
+    --disabled[=bool]       Match disabled state (default: true when bare flag)
+    --hit[=bool]            Match hit-testable state (default: true when bare flag)";
+
+fn print_subcommand_help(sub: Subcommand) {
+    let text = match sub {
+        Subcommand::Doctor => {
+            "\
+USAGE: gpui-pilot doctor [GLOBAL OPTIONS]
+
+Connect to the target socket, perform the `hello` handshake, call `windows`,
+and print a connectivity health summary. Exits non-zero with diagnostics if
+the app is unreachable.
+
+EXAMPLE:
+    gpui-pilot doctor --socket /tmp/app.sock
+    gpui-pilot doctor --socket /tmp/app.sock --json"
+        }
+        Subcommand::Windows => {
+            "\
+USAGE: gpui-pilot windows [GLOBAL OPTIONS]
+
+List open inspectable application windows front-to-back.
+
+EXAMPLE:
+    gpui-pilot windows --socket /tmp/app.sock
+    gpui-pilot windows --socket /tmp/app.sock --json"
+        }
+        Subcommand::Snapshot => {
+            "\
+USAGE: gpui-pilot snapshot [GLOBAL OPTIONS]
+
+Settle layout and print the current accessibility tree without taking a PNG.
+
+EXAMPLE:
+    gpui-pilot snapshot --socket /tmp/app.sock
+    gpui-pilot snapshot --socket /tmp/app.sock --window 100 --json"
+        }
+        Subcommand::Screenshot => {
+            "\
+USAGE: gpui-pilot screenshot [GLOBAL OPTIONS]
+
+Settle layout, capture a composited PNG screenshot into --out, and print its
+saved path and summary.
+
+EXAMPLE:
+    gpui-pilot screenshot --socket /tmp/app.sock --out target/shots"
+        }
+        Subcommand::Find => {
+            return println!(
+                "\
+USAGE: gpui-pilot find [GLOBAL OPTIONS] [SELECTOR OPTIONS]
+
+Find UI nodes matching a snapshot ref or semantic selector.
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot find --socket /tmp/app.sock --role Button --contains Save
+    gpui-pilot find --socket /tmp/app.sock --id submit --within-id dialog --json"
+            );
+        }
+        Subcommand::Click => {
+            return println!(
+                "\
+USAGE: gpui-pilot click [GLOBAL OPTIONS] [SELECTOR OPTIONS] [--right] [--double]
+
+Click a single target control via GPUI pointer dispatch.
+
+OPTIONS:
+    --right                 Send a secondary (right) click
+    --double                Send a double click
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot click --socket /tmp/app.sock --id save-btn
+    gpui-pilot click --socket /tmp/app.sock --role Button --name Options --right"
+            );
+        }
+        Subcommand::Hover => {
+            return println!(
+                "\
+USAGE: gpui-pilot hover [GLOBAL OPTIONS] [SELECTOR OPTIONS]
+
+Move the pointer over a single target control.
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot hover --socket /tmp/app.sock --id card-1"
+            );
+        }
+        Subcommand::Drag => {
+            return println!(
+                "\
+USAGE: gpui-pilot drag [GLOBAL OPTIONS] [SELECTOR OPTIONS] --dx <f32> --dy <f32>
+
+Drag from a single target control by logical pixel delta (dx, dy).
+
+OPTIONS:
+    --dx <f32>              Horizontal delta in logical pixels (required)
+    --dy <f32>              Vertical delta in logical pixels (required)
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot drag --socket /tmp/app.sock --id splitter --dx 120 --dy 0"
+            );
+        }
+        Subcommand::Scroll => {
+            return println!(
+                "\
+USAGE: gpui-pilot scroll [GLOBAL OPTIONS] [SELECTOR OPTIONS] --dx <f32> --dy <f32>
+
+Scroll at a single target control by logical pixel delta (dx, dy).
+
+OPTIONS:
+    --dx <f32>              Horizontal scroll delta in logical pixels (required)
+    --dy <f32>              Vertical scroll delta in logical pixels (required)
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot scroll --socket /tmp/app.sock --id list --dx 0 --dy -240"
+            );
+        }
+        Subcommand::Type => {
+            return println!(
+                "\
+USAGE: gpui-pilot type [GLOBAL OPTIONS] [SELECTOR OPTIONS] <text>
+
+Type text into the focused plain text input (or the selected target).
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot type --socket /tmp/app.sock \"hello world\"
+    gpui-pilot type --socket /tmp/app.sock --id search \"gpui\""
+            );
+        }
+        Subcommand::Press => {
+            return println!(
+                "\
+USAGE: gpui-pilot press [GLOBAL OPTIONS] [SELECTOR OPTIONS] <key>
+
+Send a GPUI keystroke to the focused control or window.
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot press --socket /tmp/app.sock enter
+    gpui-pilot press --socket /tmp/app.sock cmd-w"
+            );
+        }
+        Subcommand::Resize => {
+            "\
+USAGE: gpui-pilot resize [GLOBAL OPTIONS] <width> <height>
+
+Resize the active window within 320x240..4096x3072.
+
+EXAMPLE:
+    gpui-pilot resize --socket /tmp/app.sock 1280 800"
+        }
+        Subcommand::WaitFor => {
+            return println!(
+                "\
+USAGE: gpui-pilot wait-for [GLOBAL OPTIONS] [SELECTOR OPTIONS] [--state <s>] [--timeout <secs>]
+
+Poll until a selector target reaches a given UI state.
+
+OPTIONS:
+    --state <state>         visible | hidden | focused | enabled | disabled | hit
+                            (default: visible)
+    --timeout <secs>        Timeout in seconds in (0, 60] (default: 5)
+
+{SELECTOR_HELP}
+
+EXAMPLE:
+    gpui-pilot wait-for --socket /tmp/app.sock --id dialog --state visible --timeout 10
+    gpui-pilot wait-for --socket /tmp/app.sock --role Button --name Save --state enabled"
+            );
+        }
+        Subcommand::Mcp => {
+            "\
+USAGE: gpui-pilot mcp [GLOBAL OPTIONS]
+       gpui-pilot --socket <path> --mcp [--method <name>] [--out <dir>]
+
+Run as a stdio MCP JSON-RPC 2.0 server. Connects lazily on the first tool call
+and reconnects cleanly after transport errors.
+
+EXAMPLE:
+    gpui-pilot mcp --socket /tmp/app.sock --out target/ui-review"
+        }
+        Subcommand::Shell => {
+            "\
+USAGE: gpui-pilot shell [GLOBAL OPTIONS]
+       gpui-pilot --socket <path> [--method <name>] [--out <dir>]
+
+Run an interactive newline-delimited JSON command shell on stdin/stdout.
+Send {\"op\":\"quit\"} or EOF to exit and write report.md.
+
+EXAMPLE:
+    gpui-pilot shell --socket /tmp/app.sock"
+        }
     };
-    let mut args = std::env::args().skip(1);
+    println!("{text}");
+}
+
+fn parse_bool_value(flag: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        other => Err(format!(
+            "invalid boolean value '{other}' for {flag} (expected true or false)"
+        )),
+    }
+}
+
+fn parse_f32(flag: &str, value: &str) -> Result<f32, String> {
+    value
+        .parse::<f32>()
+        .map_err(|_| format!("invalid number '{value}' for {flag}"))
+}
+
+fn parse_args() -> Result<Config, String> {
+    let env_socket = env::var_os("GPUI_PILOT_SOCKET")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let env_method = env::var("GPUI_PILOT_METHOD")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_METHOD.to_owned());
+    let env_out = env::var_os("GPUI_PILOT_OUT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_OUT_DIR));
+
+    let mut cfg = Config {
+        subcommand: Subcommand::Shell,
+        explicit_subcommand: false,
+        socket: env_socket,
+        method: env_method,
+        out_dir: env_out,
+        window: None,
+        json_output: false,
+        help: false,
+        selector: SelectorFlags::default(),
+        right: false,
+        double: false,
+        dx: None,
+        dy: None,
+        state: "visible".to_owned(),
+        timeout_secs: 5.0,
+        positionals: Vec::new(),
+    };
+
+    let mut args = env::args().skip(1);
+    let mut after_double_dash = false;
     while let Some(arg) = args.next() {
+        if after_double_dash {
+            cfg.positionals.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            continue;
+        }
         match arg.as_str() {
             "--help" | "-h" => cfg.help = true,
-            "--mcp" => cfg.mcp_mode = true,
+            "--mcp" => {
+                cfg.subcommand = Subcommand::Mcp;
+                cfg.explicit_subcommand = true;
+            }
+            "--json" => cfg.json_output = true,
             "--socket" => {
                 let val = args.next().ok_or("missing value for --socket")?;
                 cfg.socket = Some(PathBuf::from(val));
@@ -52,13 +533,97 @@ fn parse_args() -> Result<Config, String> {
                 let val = args.next().ok_or("missing value for --out")?;
                 cfg.out_dir = PathBuf::from(val);
             }
-            other => return Err(format!("unknown argument: {other}")),
+            "--window" => {
+                let val = args.next().ok_or("missing value for --window")?;
+                let id = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid window id '{val}' for --window"))?;
+                cfg.window = Some(id);
+            }
+            // Selector flags
+            "--ref" => {
+                cfg.selector.ref_id = Some(args.next().ok_or("missing value for --ref")?);
+            }
+            "--id" => {
+                cfg.selector.id = Some(args.next().ok_or("missing value for --id")?);
+            }
+            "--role" => {
+                cfg.selector.role = Some(args.next().ok_or("missing value for --role")?);
+            }
+            "--name" => {
+                cfg.selector.name = Some(args.next().ok_or("missing value for --name")?);
+            }
+            "--contains" => {
+                cfg.selector.contains = Some(args.next().ok_or("missing value for --contains")?);
+            }
+            "--within-id" => {
+                cfg.selector.within_id = Some(args.next().ok_or("missing value for --within-id")?);
+            }
+            "--within-role" => {
+                cfg.selector.within_role =
+                    Some(args.next().ok_or("missing value for --within-role")?);
+            }
+            "--selected" => cfg.selector.selected = Some(true),
+            "--focused" => cfg.selector.focused = Some(true),
+            "--disabled" => cfg.selector.disabled = Some(true),
+            "--hit" => cfg.selector.hit = Some(true),
+            s if s.starts_with("--selected=") => {
+                cfg.selector.selected = Some(parse_bool_value("--selected", &s[11..])?);
+            }
+            s if s.starts_with("--focused=") => {
+                cfg.selector.focused = Some(parse_bool_value("--focused", &s[10..])?);
+            }
+            s if s.starts_with("--disabled=") => {
+                cfg.selector.disabled = Some(parse_bool_value("--disabled", &s[11..])?);
+            }
+            s if s.starts_with("--hit=") => {
+                cfg.selector.hit = Some(parse_bool_value("--hit", &s[6..])?);
+            }
+            // Action flags
+            "--right" => cfg.right = true,
+            "--double" => cfg.double = true,
+            "--dx" => {
+                let val = args.next().ok_or("missing value for --dx")?;
+                cfg.dx = Some(parse_f32("--dx", &val)?);
+            }
+            "--dy" => {
+                let val = args.next().ok_or("missing value for --dy")?;
+                cfg.dy = Some(parse_f32("--dy", &val)?);
+            }
+            "--state" => {
+                cfg.state = args.next().ok_or("missing value for --state")?;
+            }
+            "--timeout" => {
+                let val = args.next().ok_or("missing value for --timeout")?;
+                let secs = val
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid number '{val}' for --timeout"))?;
+                if !(secs > 0.0 && secs <= 60.0) {
+                    return Err("--timeout must be in (0, 60]".to_owned());
+                }
+                cfg.timeout_secs = secs;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown argument: {other}"));
+            }
+            word => {
+                if !cfg.explicit_subcommand {
+                    if let Some(sub) = Subcommand::from_name(word) {
+                        cfg.subcommand = sub;
+                        cfg.explicit_subcommand = true;
+                        continue;
+                    }
+                    return Err(format!("unknown subcommand: {word} (try --help)"));
+                }
+                cfg.positionals.push(word.to_owned());
+            }
         }
     }
+
     Ok(cfg)
 }
 
-fn emit(value: &Value) {
+fn emit_json(value: &Value) {
     if let Ok(line) = serde_json::to_string(value) {
         let mut out = io::stdout().lock();
         let _ = writeln!(out, "{line}");
@@ -66,7 +631,49 @@ fn emit(value: &Value) {
     }
 }
 
-fn run_mcp(mut session: Session) -> ExitCode {
+fn emit_error(json_mode: bool, msg: &str) {
+    if json_mode {
+        emit_json(&json!({ "ok": false, "error": msg }));
+    } else {
+        eprintln!("error: {msg}");
+    }
+}
+
+fn connect_diagnostic(socket: &Path, err: &PilotError) -> String {
+    if !socket.exists() {
+        format!(
+            "cannot reach {}: {err}\n\
+             hint: socket file does not exist. Start the target GPUI app with its pilot server enabled \
+             and verify --socket or GPUI_PILOT_SOCKET.",
+            socket.display()
+        )
+    } else {
+        format!(
+            "cannot reach {}: {err}\n\
+             hint: socket exists but refused or dropped the connection. It may be stale from a crashed \
+             app or owned by a different user.",
+            socket.display()
+        )
+    }
+}
+
+fn open_session(cfg: &Config, socket: &Path) -> Result<Session, String> {
+    let mut client = SocketClient::connect(socket, cfg.method.clone())
+        .map_err(|e| connect_diagnostic(socket, &e))?;
+    client
+        .hello()
+        .map_err(|e| format!("hello failed on {}: {e}", socket.display()))?;
+    let mut session = Session::new(client, cfg.out_dir.clone()).map_err(|e| e.to_string())?;
+    if let Some(win_id) = cfg.window {
+        session
+            .select_window_id(Some(win_id))
+            .map_err(|e| format!("select window {win_id} failed: {e}"))?;
+    }
+    Ok(session)
+}
+
+fn run_mcp(socket: PathBuf, method: String, out_dir: PathBuf) -> ExitCode {
+    let mut lazy = LazySession::new(socket, method, out_dir);
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -74,15 +681,15 @@ fn run_mcp(mut session: Session) -> ExitCode {
             continue;
         }
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            emit(&json!({
+            emit_json(&json!({
                 "jsonrpc": "2.0",
                 "id": null,
                 "error": { "code": -32700, "message": "Parse error" }
             }));
             continue;
         };
-        if let Some(reply) = mcp::handle_message(msg, Some(&mut session)) {
-            emit(&reply);
+        if let Some(reply) = mcp::handle_message_lazy(msg, &mut lazy) {
+            emit_json(&reply);
         }
     }
     ExitCode::SUCCESS
@@ -98,16 +705,444 @@ fn run_shell(mut session: Session) -> ExitCode {
         let command: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(e) => {
-                emit(&json!({ "ok": false, "error": e.to_string() }));
+                emit_json(&json!({ "ok": false, "error": e.to_string() }));
                 continue;
             }
         };
         if command == json!({ "op": "quit" }) {
             break;
         }
-        emit(&session.request(command));
+        emit_json(&session.request(command));
     }
-    emit(&json!({ "report": session.report_path().display().to_string() }));
+    emit_json(&json!({ "report": session.report_path().display().to_string() }));
+    ExitCode::SUCCESS
+}
+
+fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
+    let mut client = match SocketClient::connect(socket, cfg.method.clone()) {
+        Ok(c) => c,
+        Err(e) => {
+            emit_error(cfg.json_output, &connect_diagnostic(socket, &e));
+            return ExitCode::from(1);
+        }
+    };
+    let hello = match client.hello() {
+        Ok(v) => v,
+        Err(e) => {
+            emit_error(cfg.json_output, &format!("hello failed: {e}"));
+            return ExitCode::from(1);
+        }
+    };
+    let windows_res = match client.call_ui(json!({ "op": "list_windows" })) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_error(
+                cfg.json_output,
+                &format!("list_windows failed using method '{}': {e}", cfg.method),
+            );
+            return ExitCode::from(1);
+        }
+    };
+    let window_count = windows_res
+        .get("windows")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+
+    if cfg.json_output {
+        emit_json(&json!({
+            "ok": true,
+            "socket": socket.display().to_string(),
+            "method": cfg.method,
+            "hello": hello,
+            "window_count": window_count,
+            "windows": windows_res.get("windows").cloned().unwrap_or_else(|| json!([])),
+        }));
+    } else {
+        let protocol = hello
+            .get("protocol")
+            .and_then(Value::as_u64)
+            .map_or_else(|| "unknown".to_owned(), |v| v.to_string());
+        let server_name = hello
+            .get("server")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let server_ver = hello.get("version").and_then(Value::as_str).unwrap_or("");
+        println!("ok: connected to {}", socket.display());
+        println!("protocol: {protocol}");
+        if server_ver.is_empty() {
+            println!("server: {server_name}");
+        } else {
+            println!("server: {server_name} {server_ver}");
+        }
+        println!("method: {}", cfg.method);
+        println!("windows: {window_count}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn format_windows_table(res: &Value) -> String {
+    let windows = res
+        .get("windows")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if windows.is_empty() {
+        return "No open windows.".to_owned();
+    }
+
+    let rows: Vec<[String; 5]> = windows
+        .iter()
+        .map(|w| {
+            let id = w
+                .get("window")
+                .and_then(Value::as_u64)
+                .map_or_else(|| "-".to_owned(), |v| v.to_string());
+            let kind = w.get("kind").and_then(Value::as_str).unwrap_or("-");
+            let focused = if w.get("focused").and_then(Value::as_bool) == Some(true) {
+                "yes"
+            } else {
+                "no"
+            };
+            let active = if w.get("active").and_then(Value::as_bool) == Some(true) {
+                "yes"
+            } else {
+                "no"
+            };
+            let title = w.get("title").and_then(Value::as_str).unwrap_or("");
+            [
+                id,
+                kind.to_owned(),
+                focused.to_owned(),
+                active.to_owned(),
+                title.to_owned(),
+            ]
+        })
+        .collect();
+
+    let headers = ["ID", "KIND", "FOCUSED", "ACTIVE", "TITLE"];
+    let mut widths = [
+        headers[0].len(),
+        headers[1].len(),
+        headers[2].len(),
+        headers[3].len(),
+    ];
+    for row in &rows {
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = (*w).max(row[i].len());
+        }
+    }
+
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format!(
+        "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
+        headers[0],
+        headers[1],
+        headers[2],
+        headers[3],
+        headers[4],
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+        w3 = widths[3],
+    ));
+    for row in &rows {
+        lines.push(format!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {}",
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+            w3 = widths[3],
+        ));
+    }
+    lines.join("\n")
+}
+
+fn format_node_line(node: &Value) -> String {
+    let ref_str = node.get("ref").and_then(Value::as_str).unwrap_or("-");
+    let role = node.get("role").and_then(Value::as_str).unwrap_or("Node");
+    let mut line = format!("[{ref_str}] {role}");
+    if let Some(id) = node.get("id").and_then(Value::as_str) {
+        if !id.is_empty() {
+            line.push('#');
+            line.push_str(id);
+        }
+    }
+    if let Some(name) = node.get("name").and_then(Value::as_str) {
+        if !name.is_empty() {
+            line.push_str(&format!(" \"{name}\""));
+        }
+    }
+    let mut states = Vec::new();
+    for flag in ["focused", "selected", "disabled", "expanded"] {
+        if node.get(flag).and_then(Value::as_bool) == Some(true) {
+            states.push(flag);
+        }
+    }
+    if !states.is_empty() {
+        line.push_str(&format!(" [{}]", states.join(", ")));
+    }
+    line
+}
+
+fn append_tree_node(
+    ref_id: &str,
+    depth: usize,
+    by_ref: &HashMap<&str, &Value>,
+    visited: &mut HashSet<String>,
+    lines: &mut Vec<String>,
+) {
+    if !visited.insert(ref_id.to_owned()) {
+        return;
+    }
+    let Some(node) = by_ref.get(ref_id) else {
+        return;
+    };
+    let indent = "  ".repeat(depth);
+    lines.push(format!("{indent}{}", format_node_line(node)));
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            if let Some(child_ref) = child.as_str() {
+                append_tree_node(child_ref, depth + 1, by_ref, visited, lines);
+            }
+        }
+    }
+}
+
+fn format_snapshot_tree(frame: &Value) -> String {
+    let nodes = frame
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if nodes.is_empty() {
+        return "(no nodes)".to_owned();
+    }
+
+    let mut by_ref: HashMap<&str, &Value> = HashMap::with_capacity(nodes.len());
+    let mut has_parent: HashSet<&str> = HashSet::new();
+    for node in nodes {
+        if let Some(r) = node.get("ref").and_then(Value::as_str) {
+            by_ref.insert(r, node);
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children {
+                if let Some(child_ref) = child.as_str() {
+                    has_parent.insert(child_ref);
+                }
+            }
+        }
+    }
+
+    let mut visited = HashSet::new();
+    let mut lines = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        if let Some(r) = node.get("ref").and_then(Value::as_str) {
+            if !has_parent.contains(r) {
+                append_tree_node(r, 0, &by_ref, &mut visited, &mut lines);
+            }
+        }
+    }
+    // Emit any remaining nodes (e.g. nodes without refs or disconnected cycles).
+    for node in nodes {
+        match node.get("ref").and_then(Value::as_str) {
+            Some(r) if !visited.contains(r) => {
+                append_tree_node(r, 0, &by_ref, &mut visited, &mut lines);
+            }
+            None => lines.push(format_node_line(node)),
+            _ => {}
+        }
+    }
+    lines.join("\n")
+}
+
+fn print_action_summary(verb: &str, res: &Value) {
+    let dispatched = res
+        .get("dispatched")
+        .and_then(Value::as_str)
+        .unwrap_or("<target>");
+    let layer = res.get("layer").and_then(Value::as_str).unwrap_or("-");
+    let focus = res.get("focus").and_then(Value::as_str).unwrap_or("-");
+    println!("{verb}: {dispatched} (layer: {layer}, focus: {focus})");
+}
+
+fn print_matches(res: &Value) {
+    let matches = res
+        .get("matches")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if matches.is_empty() {
+        println!("No matching nodes.");
+        return;
+    }
+    for node in matches {
+        println!("{}", format_node_line(node));
+    }
+}
+
+fn with_ok(value: Value) -> Value {
+    match value {
+        Value::Object(mut m) => {
+            m.insert("ok".to_owned(), Value::Bool(true));
+            Value::Object(m)
+        }
+        other => json!({ "ok": true, "result": other }),
+    }
+}
+
+fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
+    let result: Result<Value, String> = match cfg.subcommand {
+        Subcommand::Shell => return run_shell(session),
+        Subcommand::Mcp => unreachable!("mcp handled before opening session"),
+        Subcommand::Doctor => unreachable!("doctor handled before opening session"),
+        Subcommand::Windows => session.list_windows().map_err(|e| e.to_string()),
+        Subcommand::Snapshot => session.snapshot().map_err(|e| e.to_string()),
+        Subcommand::Screenshot => session.screenshot().map_err(|e| e.to_string()),
+        Subcommand::Find => (|| {
+            let loc = cfg.selector.build_locator()?;
+            if loc.is_ref() {
+                session.snapshot().map_err(|e| e.to_string())?;
+            }
+            session.find_locator(&loc).map_err(|e| e.to_string())
+        })(),
+        Subcommand::Click => (|| {
+            let loc = cfg.selector.build_locator()?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            let res = if cfg.right {
+                session.right_click_locator(&loc)
+            } else if cfg.double {
+                session.double_click_locator(&loc)
+            } else {
+                session.click_locator(&loc)
+            };
+            res.map_err(|e| e.to_string())
+        })(),
+        Subcommand::Hover => (|| {
+            let loc = cfg.selector.build_locator()?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            session.hover_locator(&loc).map_err(|e| e.to_string())
+        })(),
+        Subcommand::Drag => (|| {
+            let loc = cfg.selector.build_locator()?;
+            let dx = cfg.dx.ok_or("drag requires --dx <f32>")?;
+            let dy = cfg.dy.ok_or("drag requires --dy <f32>")?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            session
+                .drag_locator(&loc, dx, dy)
+                .map_err(|e| e.to_string())
+        })(),
+        Subcommand::Scroll => (|| {
+            let loc = cfg.selector.build_locator()?;
+            let dx = cfg.dx.ok_or("scroll requires --dx <f32>")?;
+            let dy = cfg.dy.ok_or("scroll requires --dy <f32>")?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            session
+                .scroll_locator(&loc, dx, dy)
+                .map_err(|e| e.to_string())
+        })(),
+        Subcommand::Type => (|| {
+            let text = cfg
+                .positionals
+                .first()
+                .ok_or("type requires <text> argument")?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            if cfg.selector.has_any() {
+                let loc = cfg.selector.build_locator()?;
+                session
+                    .type_into(&loc, text.clone())
+                    .map_err(|e| e.to_string())
+            } else {
+                session.type_text(text.clone()).map_err(|e| e.to_string())
+            }
+        })(),
+        Subcommand::Press => (|| {
+            let key = cfg
+                .positionals
+                .first()
+                .ok_or("press requires <key> argument")?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            if cfg.selector.has_any() {
+                let loc = cfg.selector.build_locator()?;
+                let mut args = Map::new();
+                args.insert("target".to_owned(), loc.to_value().map_err(|e| e.message)?);
+                args.insert("key".to_owned(), Value::String(key.clone()));
+                session.action("press", args).map_err(|e| e.to_string())
+            } else {
+                session.press_key(key.clone()).map_err(|e| e.to_string())
+            }
+        })(),
+        Subcommand::Resize => (|| {
+            if cfg.positionals.len() < 2 {
+                return Err("resize requires <width> <height> arguments".to_owned());
+            }
+            let w = parse_f32("<width>", &cfg.positionals[0])?;
+            let h = parse_f32("<height>", &cfg.positionals[1])?;
+            session.snapshot().map_err(|e| e.to_string())?;
+            session.resize_window(w, h).map_err(|e| e.to_string())
+        })(),
+        Subcommand::WaitFor => (|| {
+            let loc = cfg.selector.build_locator()?;
+            let state = WaitState::from_str(&cfg.state).map_err(|e| e.message)?;
+            session
+                .wait_for_locator(&loc, state, Duration::from_secs_f64(cfg.timeout_secs))
+                .map_err(|e| e.to_string())
+        })(),
+    };
+
+    let val = match result {
+        Ok(v) => v,
+        Err(msg) => {
+            emit_error(cfg.json_output, &msg);
+            return ExitCode::from(1);
+        }
+    };
+
+    if cfg.json_output {
+        emit_json(&with_ok(val));
+        return ExitCode::SUCCESS;
+    }
+
+    match cfg.subcommand {
+        Subcommand::Windows => println!("{}", format_windows_table(&val)),
+        Subcommand::Snapshot => println!("{}", format_snapshot_tree(&val)),
+        Subcommand::Screenshot => {
+            let file = val
+                .get("screenshot")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown.png");
+            let full_path = cfg.out_dir.join(file);
+            let nodes = val
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let layer = val.get("layer").and_then(Value::as_str).unwrap_or("-");
+            println!(
+                "saved: {} (layer: {layer}, nodes: {nodes})",
+                full_path.display()
+            );
+        }
+        Subcommand::Find => print_matches(&val),
+        Subcommand::Click
+        | Subcommand::Hover
+        | Subcommand::Drag
+        | Subcommand::Scroll
+        | Subcommand::Type
+        | Subcommand::Press
+        | Subcommand::Resize => print_action_summary(cfg.subcommand.as_str(), &val),
+        Subcommand::WaitFor => {
+            let count = val
+                .get("matches")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            println!("ok: state '{}' matched {count} node(s)", cfg.state);
+        }
+        Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
+    }
     ExitCode::SUCCESS
 }
 
@@ -120,34 +1155,34 @@ fn main() -> ExitCode {
         }
     };
     if cfg.help {
-        print_help();
+        if cfg.explicit_subcommand {
+            print_subcommand_help(cfg.subcommand);
+        } else {
+            print_main_help();
+        }
         return ExitCode::SUCCESS;
     }
-    let Some(socket) = cfg.socket else {
-        eprintln!("error: --socket <path> is required (try --help)");
+    let Some(socket) = cfg.socket.clone() else {
+        emit_error(
+            cfg.json_output,
+            "--socket <path> or GPUI_PILOT_SOCKET is required (try --help)",
+        );
         return ExitCode::from(2);
     };
-    let mut client = match SocketClient::connect(&socket, cfg.method) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    if let Err(e) = client.hello() {
-        eprintln!("error: hello failed: {e}");
-        return ExitCode::from(2);
+
+    if cfg.subcommand == Subcommand::Mcp {
+        return run_mcp(socket, cfg.method, cfg.out_dir);
     }
-    let session = match Session::new(client, cfg.out_dir) {
+    if cfg.subcommand == Subcommand::Doctor {
+        return run_doctor(&cfg, &socket);
+    }
+
+    let session = match open_session(&cfg, &socket) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
+        Err(msg) => {
+            emit_error(cfg.json_output, &msg);
+            return ExitCode::from(1);
         }
     };
-    if cfg.mcp_mode {
-        run_mcp(session)
-    } else {
-        run_shell(session)
-    }
+    run_subcommand(&cfg, session)
 }

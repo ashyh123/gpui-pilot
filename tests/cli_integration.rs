@@ -1,0 +1,389 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use gpui_pilot::mcp::MCP_PROTOCOL_VERSION;
+use gpui_pilot::protocol::PilotError;
+use gpui_pilot::server::{ServerConfig, UnixRpcServer};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const BIN: &str = env!("CARGO_BIN_EXE_gpui-pilot");
+const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82";
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct MockHostState {
+    frame: u64,
+    value: String,
+    ops: Vec<Value>,
+}
+
+fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostState>>) {
+    let state = Arc::new(Mutex::new(MockHostState {
+        frame: 1,
+        value: "initial".to_owned(),
+        ops: Vec::new(),
+    }));
+    let state_bg = Arc::clone(&state);
+    let server = UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        let op = params.get("op").and_then(Value::as_str).unwrap_or("");
+        let mut st = state_bg.lock().unwrap();
+        match op {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true },
+                        { "window": 200, "kind": "secondary", "title": "Inspector", "focused": false, "active": false }
+                    ]
+                })));
+            }
+            "observe" => {
+                let capture = params
+                    .get("capture")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let win_id = params.get("window").and_then(Value::as_u64).unwrap_or(100);
+                let mut res = json!({
+                    "ready": true,
+                    "window": win_id,
+                    "surface": win_id,
+                    "frame": st.frame,
+                    "layer": "primary",
+                    "focus": "name-input",
+                    "state": { "value": st.value, "window": win_id },
+                    "nodes": [
+                        {
+                            "key": "win",
+                            "id": "window-root",
+                            "role": "Window",
+                            "name": "Main",
+                            "bounds": [0, 0, 800, 600],
+                            "token": "t-win",
+                            "children": ["panel"]
+                        },
+                        {
+                            "key": "panel",
+                            "id": "panel",
+                            "role": "Group",
+                            "name": "Panel",
+                            "bounds": [0, 0, 400, 300],
+                            "token": "t-panel",
+                            "children": ["btn", "inp"]
+                        },
+                        {
+                            "key": "btn",
+                            "id": "save",
+                            "role": "Button",
+                            "name": "Save draft",
+                            "bounds": [10, 10, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "disabled": false,
+                            "token": "t-btn",
+                            "children": []
+                        },
+                        {
+                            "key": "inp",
+                            "id": "name-input",
+                            "role": "TextInput",
+                            "name": "Name",
+                            "value": st.value,
+                            "focused": true,
+                            "disabled": false,
+                            "bounds": [10, 50, 200, 30],
+                            "token": format!("t-inp-{}", st.value),
+                            "children": []
+                        }
+                    ]
+                });
+                if capture {
+                    res["png"] = Value::String(STANDARD.encode(TINY_PNG));
+                }
+                respond(Ok(res));
+            }
+            "click" | "hover" | "drag" | "scroll" | "type" | "press" | "resize" => {
+                st.ops.push(params.clone());
+                let ack_frame = st.frame;
+                if op == "type" {
+                    if let Some(text) = params.get("text").and_then(Value::as_str) {
+                        st.value = text.to_owned();
+                    }
+                }
+                st.frame += 1;
+                respond(Ok(json!({ "dispatched": true, "frame": ack_frame })));
+            }
+            other => {
+                respond(Err(PilotError::bad_request(format!("unknown op: {other}"))));
+            }
+        }
+    })
+    .expect("bind mock host");
+    (server, state)
+}
+
+fn run_cli(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .output()
+        .expect("run gpui-pilot")
+}
+
+fn stdout_str(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).expect("utf8 stdout")
+}
+
+fn stderr_str(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).expect("utf8 stderr")
+}
+
+#[test]
+fn cli_help_and_subcommand_help() {
+    let main_help = run_cli(&["--help"]);
+    assert!(main_help.status.success());
+    let text = stdout_str(&main_help);
+    for sub in [
+        "doctor",
+        "windows",
+        "snapshot",
+        "screenshot",
+        "find",
+        "click",
+        "wait-for",
+        "press",
+        "mcp",
+        "shell",
+    ] {
+        assert!(text.contains(sub), "missing {sub} in --help:\n{text}");
+    }
+
+    let sub_help = run_cli(&["find", "--help"]);
+    assert!(sub_help.status.success());
+    assert!(stdout_str(&sub_help).contains("--within-id"));
+}
+
+#[test]
+fn cli_doctor_windows_snapshot_find_click_wait_press_and_env_fallback() {
+    let dir = TempDir::new("gp-cli");
+    let sock = dir.path().join("pilot.sock");
+    let out_dir = dir.path().join("out");
+    let sock_s = sock.to_str().unwrap();
+    let out_s = out_dir.to_str().unwrap();
+    let (_server, state) = spawn_mock_host(sock.clone());
+
+    // doctor (unreachable socket fails with actionable hint)
+    let missing_sock = dir.path().join("nope.sock");
+    let bad_doc = run_cli(&["doctor", "--socket", missing_sock.to_str().unwrap()]);
+    assert!(!bad_doc.status.success());
+    assert!(
+        stderr_str(&bad_doc).contains("hint:"),
+        "expected hint in stderr: {}",
+        stderr_str(&bad_doc)
+    );
+
+    // doctor (healthy)
+    let doc = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(doc.status.success(), "stderr: {}", stderr_str(&doc));
+    let doc_text = stdout_str(&doc);
+    assert!(doc_text.contains("ok: connected"), "got:\n{doc_text}");
+    assert!(doc_text.contains("windows: 2"), "got:\n{doc_text}");
+
+    // windows (table)
+    let wins = run_cli(&["windows", "--socket", sock_s]);
+    assert!(wins.status.success(), "stderr: {}", stderr_str(&wins));
+    let wins_text = stdout_str(&wins);
+    assert!(wins_text.contains("ID"), "got:\n{wins_text}");
+    assert!(wins_text.contains("100"), "got:\n{wins_text}");
+    assert!(wins_text.contains("Inspector"), "got:\n{wins_text}");
+
+    // windows (--json)
+    let wins_json = run_cli(&["windows", "--socket", sock_s, "--json"]);
+    assert!(wins_json.status.success());
+    let parsed_wins: Value = serde_json::from_str(&stdout_str(&wins_json)).unwrap();
+    assert_eq!(parsed_wins["ok"], true);
+    assert_eq!(parsed_wins["windows"].as_array().unwrap().len(), 2);
+
+    // snapshot (human tree)
+    let snap = run_cli(&["snapshot", "--socket", sock_s, "--out", out_s]);
+    assert!(snap.status.success(), "stderr: {}", stderr_str(&snap));
+    let tree = stdout_str(&snap);
+    assert!(tree.contains("Window#window-root \"Main\""), "got:\n{tree}");
+    assert!(
+        tree.contains("  Group#panel") || tree.contains("Group#panel \"Panel\""),
+        "got:\n{tree}"
+    );
+    assert!(
+        tree.contains("    [") && tree.contains("Button#save \"Save draft\""),
+        "got:\n{tree}"
+    );
+    assert!(tree.contains("[focused]"), "got:\n{tree}");
+
+    // snapshot (--json)
+    let snap_json = run_cli(&["snapshot", "--socket", sock_s, "--out", out_s, "--json"]);
+    assert!(snap_json.status.success());
+    let parsed_snap: Value = serde_json::from_str(&stdout_str(&snap_json)).unwrap();
+    assert_eq!(parsed_snap["ok"], true);
+    assert_eq!(parsed_snap["ready"], true);
+
+    // find
+    let found = run_cli(&[
+        "find",
+        "--socket",
+        sock_s,
+        "--out",
+        out_s,
+        "--role",
+        "Button",
+        "--within-id",
+        "panel",
+        "--json",
+    ]);
+    assert!(found.status.success(), "stderr: {}", stderr_str(&found));
+    let parsed_found: Value = serde_json::from_str(&stdout_str(&found)).unwrap();
+    assert_eq!(parsed_found["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(parsed_found["matches"][0]["id"], "save");
+
+    // click
+    let clicked = run_cli(&[
+        "click", "--socket", sock_s, "--out", out_s, "--id", "save", "--json",
+    ]);
+    assert!(clicked.status.success(), "stderr: {}", stderr_str(&clicked));
+    let parsed_click: Value = serde_json::from_str(&stdout_str(&clicked)).unwrap();
+    assert_eq!(parsed_click["ok"], true);
+    assert_eq!(parsed_click["dispatched"], "save");
+
+    // wait-for
+    let waited = run_cli(&[
+        "wait-for",
+        "--socket",
+        sock_s,
+        "--out",
+        out_s,
+        "--role",
+        "Button",
+        "--id",
+        "save",
+        "--state",
+        "enabled",
+        "--timeout",
+        "2",
+    ]);
+    assert!(waited.status.success(), "stderr: {}", stderr_str(&waited));
+    assert!(stdout_str(&waited).contains("matched 1 node(s)"));
+
+    // press
+    let pressed = run_cli(&[
+        "press", "--socket", sock_s, "--out", out_s, "enter", "--json",
+    ]);
+    assert!(pressed.status.success(), "stderr: {}", stderr_str(&pressed));
+    let parsed_press: Value = serde_json::from_str(&stdout_str(&pressed)).unwrap();
+    assert_eq!(parsed_press["ok"], true);
+
+    // Verify ops recorded on host
+    let ops = state.lock().unwrap().ops.clone();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0]["op"], "click");
+    assert_eq!(ops[1]["op"], "press");
+    assert_eq!(ops[1]["key"], "enter");
+
+    // GPUI_PILOT_SOCKET env fallback (no --socket flag)
+    let env_out = Command::new(BIN)
+        .args(["doctor", "--json"])
+        .env("GPUI_PILOT_SOCKET", sock_s)
+        .output()
+        .expect("run doctor with env");
+    assert!(env_out.status.success(), "stderr: {}", stderr_str(&env_out));
+    let parsed_env: Value = serde_json::from_str(&stdout_str(&env_out)).unwrap();
+    assert_eq!(parsed_env["ok"], true);
+    assert_eq!(parsed_env["window_count"], 2);
+}
+
+#[test]
+fn cli_mcp_initialize_and_tools_list() {
+    let dir = TempDir::new("gp-cli-mcp");
+    let sock = dir.path().join("pilot.sock");
+    let out_dir = dir.path().join("out");
+    let (_server, _state) = spawn_mock_host(sock.clone());
+
+    let mut child = Command::new(BIN)
+        .arg("--mcp")
+        .arg("--socket")
+        .arg(&sock)
+        .arg("--out")
+        .arg(&out_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gpui-pilot --mcp");
+
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        let reqs = [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": MCP_PROTOCOL_VERSION }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list"
+            }),
+        ];
+        for r in reqs {
+            writeln!(stdin, "{r}").expect("write mcp req");
+        }
+        stdin.flush().expect("flush");
+    }
+
+    let output = child.wait_with_output().expect("wait mcp");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(
+        replies[0]["result"]["protocolVersion"],
+        MCP_PROTOCOL_VERSION
+    );
+    assert_eq!(replies[0]["result"]["serverInfo"]["name"], "gpui-pilot");
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 16);
+}

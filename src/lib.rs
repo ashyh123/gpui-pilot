@@ -1,17 +1,29 @@
-//! Standalone GPUI UI review engine, compositor, socket client, and MCP server.
+//! Standalone GPUI UI review engine, compositor, socket client, server, and MCP server.
 
 pub mod client;
 pub mod compositor;
+pub mod locator;
 pub mod mcp;
 pub mod protocol;
+#[cfg(unix)]
+pub mod server;
 
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub mod engine;
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub mod host;
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+pub mod prompt;
 
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub use engine::handle_request;
 #[cfg(all(target_os = "macos", feature = "gpui"))]
-pub use host::{HostSurface, OverlaySurface, UiReviewHost};
+pub use host::{HostSurface, OverlaySurface, SimpleHost, UiReviewHost, WindowInfo};
+pub use locator::{Expectation, Locator, WaitState};
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+pub use prompt::install_prompt_builder;
 pub use protocol::{code, PilotError};
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+pub use server::{PilotServer, PilotServerBuilder, PilotServerHandle};
+#[cfg(unix)]
+pub use server::{ServerConfig, UnixRpcServer};

@@ -1,0 +1,466 @@
+//! Built-in Unix domain socket JSON-RPC server and optional GPUI foreground bridge.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::protocol::PilotError;
+
+/// Configuration for [`UnixRpcServer`].
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub socket_path: PathBuf,
+    pub method: String,
+    pub accept_legacy_method: bool,
+}
+
+impl ServerConfig {
+    pub fn new(socket_path: impl Into<PathBuf>) -> Self {
+        Self {
+            socket_path: socket_path.into(),
+            method: "pilot".to_owned(),
+            accept_legacy_method: true,
+        }
+    }
+
+    pub fn method(mut self, method: impl Into<String>) -> Self {
+        self.method = method.into();
+        self
+    }
+
+    pub fn accept_legacy_method(mut self, accept: bool) -> Self {
+        self.accept_legacy_method = accept;
+        self
+    }
+}
+
+/// Callback invoked when a client sends a reply for a JSON-RPC request.
+pub type RpcResponder = Box<dyn FnOnce(Result<Value, PilotError>) + Send + 'static>;
+
+/// Request handler for [`UnixRpcServer`].
+pub type RpcHandler = Arc<dyn Fn(Value, RpcResponder) + Send + Sync + 'static>;
+
+fn ensure_private_parent(socket_path: &Path) -> Result<(), PilotError> {
+    if let Some(parent) = socket_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|e| {
+                PilotError::failed(format!("create socket dir {}: {e}", parent.display()))
+            })?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                PilotError::failed(format!("chmod socket dir {}: {e}", parent.display()))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_stale_socket(socket_path: &Path) -> Result<(), PilotError> {
+    if socket_path.exists() {
+        if UnixStream::connect(socket_path).is_ok() {
+            return Err(PilotError::failed(format!(
+                "socket already in use: {}",
+                socket_path.display()
+            )));
+        }
+        fs::remove_file(socket_path).map_err(|e| {
+            PilotError::failed(format!(
+                "remove stale socket {}: {e}",
+                socket_path.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn peer_same_uid(stream: &UnixStream) -> bool {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    rc == 0 && uid == unsafe { libc::geteuid() }
+}
+
+#[cfg(target_os = "linux")]
+fn peer_same_uid(stream: &UnixStream) -> bool {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && cred.uid == unsafe { libc::geteuid() }
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "linux"
+)))]
+fn peer_same_uid(_stream: &UnixStream) -> bool {
+    false
+}
+
+fn write_reply(
+    writer: &Arc<std::sync::Mutex<UnixStream>>,
+    id: Value,
+    result: Result<Value, PilotError>,
+) {
+    let payload = match result {
+        Ok(value) => json!({ "id": id, "result": value }),
+        Err(err) => json!({
+            "id": id,
+            "error": {
+                "code": err.code,
+                "message": err.message,
+            }
+        }),
+    };
+    let mut line = serde_json::to_string(&payload).unwrap_or_else(|_| {
+        r#"{"id":null,"error":{"code":"failed","message":"serialize reply failed"}}"#.to_owned()
+    });
+    line.push('\n');
+    if let Ok(mut guard) = writer.lock() {
+        let _ = guard.write_all(line.as_bytes());
+        let _ = guard.flush();
+    }
+}
+
+fn serve_connection(
+    stream: UnixStream,
+    config: Arc<ServerConfig>,
+    handler: RpcHandler,
+    shutdown: Arc<AtomicBool>,
+) {
+    if !peer_same_uid(&stream) {
+        return;
+    }
+    // On macOS/BSD, accepted streams inherit O_NONBLOCK from a nonblocking listener.
+    // Restore blocking mode so large replies (e.g. PNG screenshots) don't hit WouldBlock.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let Ok(writer_stream) = stream.try_clone() else {
+        return;
+    };
+    let writer = Arc::new(std::sync::Mutex::new(writer_stream));
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+
+    while !shutdown.load(Ordering::Relaxed) {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                write_reply(
+                    &writer,
+                    Value::Null,
+                    Err(PilotError::bad_request(format!("invalid JSON: {e}"))),
+                );
+                continue;
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+        if method == "hello" {
+            write_reply(
+                &writer,
+                id,
+                Ok(json!({
+                    "protocol": 1,
+                    "server": "gpui-pilot",
+                    "version": env!("CARGO_PKG_VERSION"),
+                })),
+            );
+            continue;
+        }
+
+        let is_ui_method =
+            method == config.method || (config.accept_legacy_method && method == "dev_verify_ui");
+        if !is_ui_method {
+            write_reply(
+                &writer,
+                id,
+                Err(PilotError::bad_request(format!("Unknown method: {method}"))),
+            );
+            continue;
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        handler(
+            params,
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+        );
+        let reply = rx
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| Err(PilotError::failed("handler timed out or dropped responder")));
+        write_reply(&writer, id, reply);
+    }
+}
+
+/// Cross-platform Unix domain socket JSON-RPC server with same-UID peer verification.
+pub struct UnixRpcServer {
+    socket_path: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+impl UnixRpcServer {
+    /// Bind a private Unix socket at `config.socket_path` and start serving requests.
+    pub fn bind<F>(config: ServerConfig, handler: F) -> Result<Self, PilotError>
+    where
+        F: Fn(Value, RpcResponder) + Send + Sync + 'static,
+    {
+        ensure_private_parent(&config.socket_path)?;
+        clear_stale_socket(&config.socket_path)?;
+
+        let listener = UnixListener::bind(&config.socket_path).map_err(|e| {
+            PilotError::failed(format!("bind {}: {e}", config.socket_path.display()))
+        })?;
+        fs::set_permissions(&config.socket_path, fs::Permissions::from_mode(0o600)).map_err(
+            |e| PilotError::failed(format!("chmod {}: {e}", config.socket_path.display())),
+        )?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| PilotError::failed(format!("set_nonblocking: {e}")))?;
+
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_bg = Arc::clone(&shutdown);
+        let config_arc = Arc::new(config);
+        let socket_path = config_arc.socket_path.clone();
+        let handler_arc: RpcHandler = Arc::new(handler);
+
+        let accept_thread = thread::Builder::new()
+            .name("gpui-pilot-accept".to_owned())
+            .spawn(move || {
+                while !shutdown_bg.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let cfg = Arc::clone(&config_arc);
+                            let h = Arc::clone(&handler_arc);
+                            let sd = Arc::clone(&shutdown_bg);
+                            let _ = thread::Builder::new()
+                                .name("gpui-pilot-conn".to_owned())
+                                .spawn(move || serve_connection(stream, cfg, h, sd));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => {
+                            if shutdown_bg.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                    }
+                }
+            })
+            .map_err(|e| PilotError::failed(format!("spawn accept thread: {e}")))?;
+
+        Ok(Self {
+            socket_path,
+            shutdown,
+            accept_thread: Some(accept_thread),
+        })
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Stop accepting new connections, join the accept thread, and remove the socket file.
+    pub fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
+impl Drop for UnixRpcServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+mod gpui_server {
+    use super::*;
+    use crate::engine::handle_request;
+    use crate::host::{SimpleHost, UiReviewHost};
+    use crate::prompt::install_prompt_builder;
+
+    /// Handle for a running GPUI-integrated pilot server.
+    pub struct PilotServerHandle {
+        server: UnixRpcServer,
+        _pump_task: Option<gpui::Task<()>>,
+    }
+
+    impl PilotServerHandle {
+        pub fn socket_path(&self) -> &Path {
+            self.server.socket_path()
+        }
+
+        pub fn stop(&mut self) {
+            self.server.stop();
+            self._pump_task.take();
+        }
+    }
+
+    impl Drop for PilotServerHandle {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    /// Builder for starting a built-in `gpui-pilot` server inside a GPUI app.
+    pub struct PilotServerBuilder {
+        config: ServerConfig,
+        install_prompt: bool,
+        background_mode: bool,
+    }
+
+    impl PilotServerBuilder {
+        pub fn new(socket_path: impl Into<PathBuf>) -> Self {
+            Self {
+                config: ServerConfig::new(socket_path),
+                install_prompt: true,
+                background_mode: false,
+            }
+        }
+
+        pub fn method(mut self, method: impl Into<String>) -> Self {
+            self.config.method = method.into();
+            self
+        }
+
+        pub fn install_prompt_builder(mut self, install: bool) -> Self {
+            self.install_prompt = install;
+            self
+        }
+
+        pub fn background_mode(mut self, enabled: bool) -> Self {
+            self.background_mode = enabled;
+            self
+        }
+
+        pub fn start<H: UiReviewHost>(
+            self,
+            host: H,
+            cx: &mut gpui::App,
+        ) -> Result<PilotServerHandle, PilotError> {
+            if self.install_prompt {
+                install_prompt_builder(cx);
+            }
+            let _ = self.background_mode;
+
+            let (tx, rx) = std::sync::mpsc::channel::<(Value, RpcResponder)>();
+            let server = UnixRpcServer::bind(self.config, move |params, respond| {
+                if tx.send((params, respond)).is_err() {
+                    // Receiver dropped; responder is dropped which unblocks caller with timeout/error.
+                }
+            })?;
+
+            let host = Arc::new(host);
+            let pump_task = cx.spawn(async move |cx| loop {
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok((params, respond)) => {
+                            let host_ref = Arc::clone(&host);
+                            cx.update(|cx| {
+                                handle_request(host_ref.as_ref(), params, cx, respond);
+                            });
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if disconnected {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            });
+
+            Ok(PilotServerHandle {
+                server,
+                _pump_task: Some(pump_task),
+            })
+        }
+    }
+
+    /// Convenience entrypoints for embedding `gpui-pilot` directly in a GPUI application.
+    pub struct PilotServer;
+
+    impl PilotServer {
+        pub fn start<H: UiReviewHost>(
+            socket_path: impl Into<PathBuf>,
+            host: H,
+            cx: &mut gpui::App,
+        ) -> Result<PilotServerHandle, PilotError> {
+            PilotServerBuilder::new(socket_path).start(host, cx)
+        }
+
+        pub fn start_default(
+            socket_path: impl Into<PathBuf>,
+            cx: &mut gpui::App,
+        ) -> Result<PilotServerHandle, PilotError> {
+            Self::start(socket_path, SimpleHost, cx)
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+pub use gpui_server::{PilotServer, PilotServerBuilder, PilotServerHandle};
