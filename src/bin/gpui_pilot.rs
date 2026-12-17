@@ -178,6 +178,7 @@ struct Config {
     out_dir: PathBuf,
     window: Option<u64>,
     json_output: bool,
+    batch: bool,
     help: bool,
     selector: SelectorFlags,
     right: bool,
@@ -207,6 +208,7 @@ GLOBAL OPTIONS:
                         (default: {DEFAULT_OUT_DIR}, env: GPUI_PILOT_OUT)
     --window <id>       Target a specific window id from `windows`
     --json              Emit machine-readable JSON output
+    --batch             Stop on first failure and require an assertion (shell mode)
     --mcp               Legacy flag equivalent to the `mcp` subcommand
     -h, --help          Show help (use `<subcommand> --help` for details)
 
@@ -493,6 +495,7 @@ fn parse_args() -> Result<Config, String> {
         out_dir: env_out,
         window: None,
         json_output: false,
+        batch: false,
         help: false,
         selector: SelectorFlags::default(),
         right: false,
@@ -521,6 +524,7 @@ fn parse_args() -> Result<Config, String> {
                 cfg.subcommand = Subcommand::Mcp;
                 cfg.explicit_subcommand = true;
             }
+            "--batch" => cfg.batch = true,
             "--json" => cfg.json_output = true,
             "--socket" => {
                 let val = args.next().ok_or("missing value for --socket")?;
@@ -620,6 +624,13 @@ fn parse_args() -> Result<Config, String> {
         }
     }
 
+    if cfg.batch && cfg.subcommand == Subcommand::Mcp {
+        return Err("--mcp and --batch are mutually exclusive".to_owned());
+    }
+    if cfg.batch && cfg.subcommand != Subcommand::Shell {
+        return Err("--batch is only supported in shell mode".to_owned());
+    }
+
     Ok(cfg)
 }
 
@@ -695,10 +706,15 @@ fn run_mcp(socket: PathBuf, method: String, out_dir: PathBuf) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_shell(mut session: Session) -> ExitCode {
+fn run_shell(mut session: Session, batch: bool) -> ExitCode {
+    let mut verified = false;
+    let mut failed = false;
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
+        let Ok(line) = line else {
+            failed = true;
+            break;
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -706,15 +722,40 @@ fn run_shell(mut session: Session) -> ExitCode {
             Ok(v) => v,
             Err(e) => {
                 emit_json(&json!({ "ok": false, "error": e.to_string() }));
+                if batch {
+                    failed = true;
+                    break;
+                }
                 continue;
             }
         };
         if command == json!({ "op": "quit" }) {
             break;
         }
-        emit_json(&session.request(command));
+        let result = session.request(command);
+        emit_json(&result);
+        if batch {
+            if result["ok"] != true {
+                failed = true;
+                break;
+            }
+            if result.get("dispatched").is_some() {
+                verified = false;
+            }
+            verified |= result.get("verified").is_some() || result.get("waited").is_some();
+        }
+    }
+    if batch && !failed && !verified {
+        emit_json(&json!({
+            "ok": false,
+            "error": "Batch requires an assertion after the last input"
+        }));
+        failed = true;
     }
     emit_json(&json!({ "report": session.report_path().display().to_string() }));
+    if failed {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
@@ -997,7 +1038,7 @@ fn with_ok(value: Value) -> Value {
 
 fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
     let result: Result<Value, String> = match cfg.subcommand {
-        Subcommand::Shell => return run_shell(session),
+        Subcommand::Shell => return run_shell(session, cfg.batch),
         Subcommand::Mcp => unreachable!("mcp handled before opening session"),
         Subcommand::Doctor => unreachable!("doctor handled before opening session"),
         Subcommand::Windows => session.list_windows().map_err(|e| e.to_string()),

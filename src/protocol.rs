@@ -116,7 +116,7 @@ pub const FILTERS: &[&str] = &[
 ];
 
 /// Stable across identical repaints, invalidated by layout, identity, focus, or state changes.
-pub fn token(value: &Value) -> String {
+pub fn token(value: &impl Hash) -> String {
     let mut hash = DefaultHasher::new();
     value.hash(&mut hash);
     format!("{:016x}", hash.finish())
@@ -185,6 +185,69 @@ pub fn has_ref(target: &Value) -> bool {
     }
 }
 
+fn node_id(node: &Value) -> Option<&str> {
+    node.get("ref")
+        .or_else(|| node.get("key"))
+        .and_then(Value::as_str)
+}
+
+// Validate even in an empty tree. A malformed negative assertion must never
+// succeed simply because there are no candidates to evaluate the filter on.
+fn validate_selector(target: &Value) -> Result<(), PilotError> {
+    let Some(fields) = target.as_object().filter(|fields| !fields.is_empty()) else {
+        return Err(PilotError::bad_request("Expected a nonempty selector"));
+    };
+    for (key, value) in fields {
+        let valid = match key.as_str() {
+            "within" => match value.as_str() {
+                Some(s) => !s.is_empty(),
+                None => {
+                    validate_selector(value)?;
+                    true
+                }
+            },
+            "role" | "id" | "contains" => value.as_str().is_some_and(|s| !s.is_empty()),
+            "name" | "value" | "toggled" => value.is_string(),
+            "bounds" => value
+                .as_array()
+                .is_some_and(|a| a.len() == 4 && a.iter().all(Value::is_number)),
+            "selected" | "focused" | "disabled" | "expanded" | "clickable" | "hit" => {
+                value.is_boolean()
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(PilotError::bad_request(format!(
+                "Invalid selector field: {key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+// JSON callers commonly send integral coordinates without a decimal point.
+// Never round large integer identities through f64.
+fn equal_value(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_value(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| b.get(k).is_some_and(|w| equal_value(v, w)))
+        }
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
+            let integer = if a.is_f64() { b } else { a };
+            integer
+                .as_i64()
+                .is_some_and(|i| i.unsigned_abs() < (1 << 53))
+                && a.as_f64() == b.as_f64()
+        }
+        _ => actual == expected,
+    }
+}
+
 /// Match nodes by snapshot ref string or semantic selector object.
 pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
     if let Some(ref_str) = target.as_str() {
@@ -199,17 +262,8 @@ pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
         return Ok(found);
     }
 
-    let Some(selector) = target.as_object() else {
-        return Err(PilotError::bad_request(
-            "Expected a ref or a nonempty selector with known fields",
-        ));
-    };
-    if selector.is_empty() || selector.keys().any(|k| !FILTERS.contains(&k.as_str())) {
-        return Err(PilotError::bad_request(
-            "Expected a ref or a nonempty selector with known fields",
-        ));
-    }
-
+    validate_selector(target)?;
+    let selector = target.as_object().unwrap();
     let pool: Vec<Value> = if let Some(within) = selector.get("within") {
         let parents = find(nodes, within)?;
         if parents.is_empty() {
@@ -220,7 +274,7 @@ pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
         }
         let by_ref: HashMap<&str, &Value> = nodes
             .iter()
-            .filter_map(|n| n.get("ref").and_then(Value::as_str).map(|r| (r, n)))
+            .filter_map(|n| node_id(n).map(|r| (r, n)))
             .collect();
         let mut pending: Vec<String> = parents[0]
             .get("children")
@@ -248,11 +302,7 @@ pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
         }
         nodes
             .iter()
-            .filter(|n| {
-                n.get("ref")
-                    .and_then(Value::as_str)
-                    .is_some_and(|r| seen.contains(r))
-            })
+            .filter(|n| node_id(n).is_some_and(|r| seen.contains(r)))
             .cloned()
             .collect()
     } else {
@@ -282,7 +332,8 @@ pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
                     let actual = n.get("disabled").cloned().unwrap_or(Value::Bool(false));
                     return actual == *expected;
                 }
-                n.get(key).is_some_and(|actual| actual == expected)
+                n.get(key)
+                    .is_some_and(|actual| equal_value(actual, expected))
             })
         })
         .collect();
@@ -311,9 +362,6 @@ pub fn diff(before: &Value, after: &Value) -> Value {
     let mut changed = Vec::new();
     for (key, b) in &new {
         if let Some(a) = old.get(key) {
-            if *a != *b {
-                changed.push(b.get("id").cloned().unwrap_or(Value::Null));
-            }
             let (Some(ao), Some(bo)) = (a.as_object(), b.as_object()) else {
                 continue;
             };
@@ -330,6 +378,9 @@ pub fn diff(before: &Value, after: &Value) -> Value {
                 if av != bv {
                     fields.insert(k.to_owned(), json!([av, bv]));
                 }
+            }
+            if !fields.is_empty() || a.get("children") != b.get("children") {
+                changed.push(b.get("id").cloned().unwrap_or(Value::Null));
             }
             if !fields.is_empty() {
                 details.push(json!({
@@ -356,10 +407,9 @@ pub fn diff(before: &Value, after: &Value) -> Value {
         before.get("state").and_then(Value::as_object),
         after.get("state").and_then(Value::as_object),
     ) {
-        for (k, v) in as_ {
-            let prev = bs.get(k).cloned().unwrap_or(Value::Null);
-            if prev != *v {
-                state_diff.insert(k.clone(), json!([prev, v]));
+        for k in bs.keys().chain(as_.keys()) {
+            if bs.get(k) != as_.get(k) {
+                state_diff.insert(k.clone(), json!([bs.get(k), as_.get(k)]));
             }
         }
     }
@@ -371,7 +421,7 @@ pub fn diff(before: &Value, after: &Value) -> Value {
     out.insert("changes".to_owned(), Value::Array(details));
     out.insert("state".to_owned(), Value::Object(state_diff));
 
-    for k in ["layer", "focus"] {
+    for k in ["layer", "focus", "window", "surface"] {
         let bv = before.get(k).cloned().unwrap_or(Value::Null);
         let av = after.get(k).cloned().unwrap_or(Value::Null);
         if bv != av {
@@ -389,16 +439,8 @@ pub fn wait_for_condition(target: &Value, state: &str) -> Result<(Value, Value),
             "Use a selector for wait_for, not a snapshot ref",
         ));
     }
-    let Some(selector) = target.as_object() else {
-        return Err(PilotError::bad_request(
-            "Expected a nonempty selector with known fields",
-        ));
-    };
-    if selector.is_empty() || selector.keys().any(|k| !FILTERS.contains(&k.as_str())) {
-        return Err(PilotError::bad_request(
-            "Expected a nonempty selector with known fields",
-        ));
-    }
+    validate_selector(target)?;
+    let selector = target.as_object().unwrap();
     if !WAIT_STATES.contains(&state) {
         return Err(PilotError::bad_request(format!(
             "state must be one of: {}",
@@ -459,8 +501,9 @@ pub fn wait_for_condition(target: &Value, state: &str) -> Result<(Value, Value),
     Ok((condition, Value::Object(effective)))
 }
 
-/// Evaluate an `expect` condition against a raw frame.
-pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
+/// Validate the entire assertion before a side effect, without requiring
+/// a future target to exist in the current tree.
+pub fn validate_condition(condition: &Value) -> Result<(), PilotError> {
     let Some(cond) = condition.as_object() else {
         return Err(PilotError::bad_request(
             "Expected state, layer, focus or target",
@@ -476,6 +519,37 @@ pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
         return Err(PilotError::bad_request("count needs a target"));
     }
 
+    if cond.get("count").is_some_and(|value| !value.is_u64()) {
+        return Err(PilotError::bad_request(
+            "count must be a non-negative integer",
+        ));
+    }
+    if let Some(target) = cond.get("target") {
+        if has_ref(target) {
+            return Err(PilotError::bad_request(
+                "Use a selector for expect, not a snapshot ref",
+            ));
+        }
+        validate_selector(target)?;
+    }
+    for key in ["layer", "focus"] {
+        if cond.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(PilotError::bad_request(format!("{key} must be a string")));
+        }
+    }
+    if cond
+        .get("state")
+        .is_some_and(|v| !v.as_object().is_some_and(|s| !s.is_empty()))
+    {
+        return Err(PilotError::bad_request("Expected nonempty state assertion"));
+    }
+    Ok(())
+}
+
+/// Evaluate an assertion against the current frame.
+pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
+    validate_condition(condition)?;
+    let cond = condition.as_object().unwrap();
     let frame_nodes = frame
         .get("nodes")
         .and_then(Value::as_array)
@@ -495,23 +569,16 @@ pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
                 if exp_state.is_empty() || exp_state.keys().any(|k| !frame_state.contains_key(k)) {
                     return Err(PilotError::bad_request("Unknown or empty state assertion"));
                 }
-                if exp_state.iter().any(|(k, v)| frame_state.get(k) != Some(v)) {
+                if exp_state
+                    .iter()
+                    .any(|(k, v)| !equal_value(&frame_state[k], v))
+                {
                     return Ok(false);
                 }
             }
             "target" => {
-                if has_ref(expected) {
-                    return Err(PilotError::bad_request(
-                        "Use a selector for expect, not a snapshot ref",
-                    ));
-                }
                 let found = find(frame_nodes, expected)?;
-                if let Some(count_val) = cond.get("count") {
-                    let Some(expected_count) = count_val.as_u64() else {
-                        return Err(PilotError::bad_request(
-                            "count must be a non-negative integer",
-                        ));
-                    };
+                if let Some(expected_count) = cond.get("count").and_then(Value::as_u64) {
                     if found.len() as u64 != expected_count {
                         return Ok(false);
                     }
@@ -533,6 +600,22 @@ pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_accepts_integral_coordinates_but_preserves_subpixels_and_large_ids() {
+        let frame = json!({"nodes":[{"role":"Window","bounds":[0.0,0.0,800.0,560.0]}],
+                           "state":{"offset":[0.0,12.5]}});
+        assert!(matches(
+            &frame,
+            &json!({"target":{"bounds":[0,0,800,560]},"state":{"offset":[0,12.5]}})
+        )
+        .unwrap());
+        assert!(!matches(&frame, &json!({"target":{"bounds":[0,0,800.5,560]}})).unwrap());
+        assert!(!equal_value(
+            &json!(9007199254740993u64),
+            &json!(9007199254740992.0)
+        ));
+    }
 
     #[test]
     fn token_tracks_identity_geometry_and_focus_across_repaints() {
@@ -741,5 +824,68 @@ mod tests {
         assert_eq!(err.code, code::DISCONNECTED);
         assert_eq!(err.message, "peer closed connection");
         assert_eq!(err.to_string(), "disconnected: peer closed connection");
+    }
+
+    #[test]
+    fn matches_within_works_on_raw_and_exposed_three_level_frames() {
+        let raw_with_child = json!({
+            "ready": true,
+            "surface": 1,
+            "frame": 1,
+            "layer": "primary",
+            "focus": "page",
+            "state": {},
+            "nodes": [
+                { "key": "1", "id": "grandparent", "role": "Window", "name": "GP", "children": ["2"] },
+                { "key": "2", "id": "parent", "role": "Group", "name": "P", "children": ["3"] },
+                { "key": "3", "id": "child", "role": "Button", "name": "Go", "children": [] }
+            ]
+        });
+        let raw_without_child = json!({
+            "ready": true,
+            "surface": 1,
+            "frame": 2,
+            "layer": "primary",
+            "focus": "page",
+            "state": {},
+            "nodes": [
+                { "key": "1", "id": "grandparent", "role": "Window", "name": "GP", "children": ["2"] },
+                { "key": "2", "id": "parent", "role": "Group", "name": "P", "children": [] }
+            ]
+        });
+
+        let nested_target = json!({
+            "id": "child",
+            "within": { "id": "parent", "within": { "id": "grandparent" } }
+        });
+        let count_one = json!({ "target": nested_target.clone(), "count": 1 });
+        let count_zero = json!({ "target": nested_target.clone(), "count": 0 });
+
+        let exposed_with_child = expose(&raw_with_child, 1, "s.");
+        let exposed_without_child = expose(&raw_without_child, 2, "s.");
+
+        for frame in [&raw_with_child, &exposed_with_child] {
+            assert!(matches(frame, &count_one).unwrap());
+            assert!(!matches(frame, &count_zero).unwrap());
+        }
+        for frame in [&raw_without_child, &exposed_without_child] {
+            assert!(!matches(frame, &count_one).unwrap());
+            assert!(matches(frame, &count_zero).unwrap());
+        }
+    }
+
+    #[test]
+    fn validate_selector_rejects_empty_within_string() {
+        let err = validate_condition(&json!({
+            "target": { "role": "Button", "within": "" }
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, code::BAD_REQUEST);
+
+        let nested_err = validate_condition(&json!({
+            "target": { "role": "Button", "within": { "within": "" } }
+        }))
+        .unwrap_err();
+        assert_eq!(nested_err.code, code::BAD_REQUEST);
     }
 }

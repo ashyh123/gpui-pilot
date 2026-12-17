@@ -1,121 +1,65 @@
 //! Native Unix-socket client and stateful review session for `gpui-pilot`.
 
+mod observe;
+use observe::{timeout, Expectation};
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::locator::{Expectation, Locator, WaitState};
+use crate::locator::{Expectation as TypedExpectation, Locator, WaitState};
 use crate::protocol::{
     code, diff, expose, find, has_ref, matches, wait_for_condition, PilotError, ACTIONS,
 };
 
-/// Returns true when `err` indicates a broken or unreachable socket transport.
-pub fn is_transport_error(err: &PilotError) -> bool {
-    err.code == code::DISCONNECTED
+mod wire;
+pub use wire::{is_transport_error, SocketClient};
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    NotSent,
+    Unknown,
+    Rejected,
+    Dispatched,
+    Verified,
 }
 
-/// Newline-delimited JSON-RPC client over a local Unix domain socket.
-pub struct SocketClient {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-    next_id: u64,
-    pub default_method: String,
-}
-
-impl SocketClient {
-    pub fn connect(path: &Path, default_method: impl Into<String>) -> Result<Self, PilotError> {
-        let stream = UnixStream::connect(path)
-            .map_err(|e| PilotError::disconnected(format!("connect {}: {e}", path.display())))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .map_err(|e| PilotError::failed(e.to_string()))?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(10)))
-            .map_err(|e| PilotError::failed(e.to_string()))?;
-        let writer = stream
-            .try_clone()
-            .map_err(|e| PilotError::failed(e.to_string()))?;
-        Ok(Self {
-            reader: BufReader::new(stream),
-            writer,
-            next_id: 1,
-            default_method: default_method.into(),
-        })
-    }
-
-    pub fn hello(&mut self) -> Result<Value, PilotError> {
-        self.call("hello", json!({ "protocol": 1 }))
-    }
-
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, PilotError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let payload = json!({
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let mut line =
-            serde_json::to_string(&payload).map_err(|e| PilotError::failed(e.to_string()))?;
-        line.push('\n');
-        self.writer
-            .write_all(line.as_bytes())
-            .and_then(|_| self.writer.flush())
-            .map_err(|e| PilotError::disconnected(format!("socket write failed: {e}")))?;
-
-        let mut resp_line = String::new();
-        let n = self
-            .reader
-            .read_line(&mut resp_line)
-            .map_err(|e| PilotError::disconnected(format!("socket read failed: {e}")))?;
-        if n == 0 {
-            return Err(PilotError::disconnected("peer closed connection"));
-        }
-        let resp: Value = serde_json::from_str(resp_line.trim())
-            .map_err(|e| PilotError::failed(format!("invalid JSON reply: {e}")))?;
-        if let Some(err) = resp.get("error").filter(|v| !v.is_null()) {
-            let code_str = err.get("code").and_then(Value::as_str).unwrap_or("failed");
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error");
-            return Err(match code_str {
-                "bad_request" => PilotError::bad_request(msg),
-                "stale_ref" => PilotError::stale_ref(msg),
-                "disconnected" => PilotError::disconnected(msg),
-                _ => PilotError::failed(msg),
-            });
-        }
-        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
-    }
-
-    pub fn call_ui(&mut self, params: Value) -> Result<Value, PilotError> {
-        let method = self.default_method.clone();
-        self.call(&method, params)
-    }
+fn error_map(err: &PilotError) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("ok".to_owned(), Value::Bool(false));
+    out.insert("code".to_owned(), Value::String(err.code.to_owned()));
+    out.insert("error".to_owned(), Value::String(err.to_string()));
+    out
 }
 
 fn dump_compact(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned())
 }
 
-fn poll_until<T, F>(timeout: Duration, label: &str, mut f: F) -> Result<T, PilotError>
+fn poll_until_deadline<T, F>(deadline: Instant, label: &str, mut f: F) -> Result<T, PilotError>
 where
-    F: FnMut() -> Result<Option<T>, PilotError>,
+    F: FnMut(Instant) -> Result<Option<T>, PilotError>,
 {
-    let deadline = Instant::now() + timeout;
     loop {
-        if let Some(val) = f()? {
-            return Ok(val);
-        }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(PilotError::failed(format!("timed out waiting for {label}")));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        if let Some(val) = f(deadline)? {
+            if Instant::now() > deadline {
+                return Err(PilotError::failed(format!("timed out waiting for {label}")));
+            }
+            return Ok(val);
+        }
+        let remaining_after = deadline.saturating_duration_since(Instant::now());
+        if remaining_after.is_zero() {
+            return Err(PilotError::failed(format!("timed out waiting for {label}")));
+        }
+        std::thread::sleep(Duration::from_millis(25).min(remaining_after));
     }
 }
 
@@ -130,8 +74,9 @@ pub struct Session {
     trace: Vec<Value>,
     notes: Vec<Value>,
     last_diff: Value,
+    outcome: Outcome,
     selected_window: Option<u64>,
-    transport_failed: bool,
+    selection_required: bool,
 }
 
 impl Session {
@@ -142,7 +87,12 @@ impl Session {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let session_tag = format!("{:08x}.", (nanos as u32) ^ std::process::id());
+        static SESSION: AtomicU64 = AtomicU64::new(0);
+        let session_tag = format!(
+            "{:x}.{nanos:x}.{:x}.",
+            std::process::id(),
+            SESSION.fetch_add(1, Ordering::Relaxed)
+        );
         Ok(Self {
             client,
             out_dir,
@@ -152,8 +102,9 @@ impl Session {
             trace: Vec::new(),
             notes: Vec::new(),
             last_diff: json!({}),
+            outcome: Outcome::NotSent,
             selected_window: None,
-            transport_failed: false,
+            selection_required: false,
         })
     }
 
@@ -167,22 +118,44 @@ impl Session {
     }
 
     pub fn transport_broken(&self) -> bool {
-        self.transport_failed
+        self.client.broken()
+    }
+
+    fn invalidate_observation(&mut self) {
+        self.frame = None;
+        self.last_diff = json!({});
+        // Window IDs may be recycled after a host restart. Never implicitly
+        // route an operation intended for a secondary window to the primary.
+        self.selection_required |= self.selected_window.take().is_some();
+        self.revision += 1;
+    }
+
+    pub fn replace_client(&mut self, client: SocketClient) {
+        self.client = client;
+        self.invalidate_observation();
+    }
+
+    fn ensure_connected(&mut self) -> Result<(), PilotError> {
+        if self.transport_broken() {
+            self.replace_client(self.client.reconnect()?);
+        }
+        Ok(())
     }
 
     fn call_ui(&mut self, params: Value) -> Result<Value, PilotError> {
-        match self.client.call_ui(params) {
-            Ok(val) => {
-                self.transport_failed = false;
-                Ok(val)
-            }
-            Err(err) => {
-                if is_transport_error(&err) {
-                    self.transport_failed = true;
-                }
-                Err(err)
-            }
+        self.call_ui_with_timeout(params, None)
+    }
+
+    fn call_ui_with_timeout(
+        &mut self,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, PilotError> {
+        let reply = self.client.call_ui_with_timeout(params, timeout);
+        if self.transport_broken() {
+            self.invalidate_observation();
         }
+        reply
     }
 
     pub fn observe(
@@ -191,9 +164,27 @@ impl Session {
         after: Option<(u64, u64)>,
         timeout: Duration,
     ) -> Result<Value, PilotError> {
-        let mut result = poll_until(timeout, "new GPUI frame", || {
+        self.observe_until(capture, after, Instant::now() + timeout)
+    }
+
+    fn observe_until(
+        &mut self,
+        capture: bool,
+        after: Option<(u64, u64)>,
+        deadline: Instant,
+    ) -> Result<Value, PilotError> {
+        if self.selection_required {
+            return Err(PilotError::stale_ref(
+                "Connection changed. Use select_window to choose a window or null for primary.",
+            ));
+        }
+        let mut result = poll_until_deadline(deadline, "new GPUI frame", |dl| {
+            let remaining = dl.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(PilotError::failed("timed out waiting for new GPUI frame"));
+            }
             let params = self.with_window(json!({ "op": "observe", "capture": capture }));
-            let res = self.call_ui(params)?;
+            let res = self.call_ui_with_timeout(params, Some(remaining))?;
             if res.get("ready").and_then(Value::as_bool) != Some(true) {
                 return Ok(None);
             }
@@ -213,12 +204,15 @@ impl Session {
                 .and_then(|m| m.remove("png"))
                 .and_then(|v| v.as_str().map(ToOwned::to_owned))
                 .unwrap_or_default();
-            let bytes = STANDARD
+            let Some(bytes) = STANDARD
                 .decode(png_b64.as_bytes())
-                .map_err(|_| PilotError::failed("Missing or invalid screenshot"))?;
-            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err(PilotError::failed("Missing or invalid screenshot"));
-            }
+                .ok()
+                .filter(|bytes| bytes.starts_with(b"\x89PNG\r\n\x1a\n"))
+            else {
+                self.client.invalidate();
+                self.invalidate_observation();
+                return Err(PilotError::disconnected("Missing or invalid screenshot"));
+            };
             let filename = format!("{:03}.png", self.trace.len() + 1);
             let path = self.out_dir.join(&filename);
             fs::write(&path, &bytes)
@@ -235,8 +229,9 @@ impl Session {
 
     pub fn settle(&mut self) -> Result<(), PilotError> {
         let mut previous: Option<Value> = None;
-        poll_until(Duration::from_secs(3), "stable UI layout", || {
-            self.observe(false, None, Duration::from_secs(5))?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        poll_until_deadline(deadline, "stable UI layout", |dl| {
+            self.observe_until(false, None, dl)?;
             let frame = self.frame.as_ref().unwrap();
             let nodes_sig: Vec<Value> = frame
                 .get("nodes")
@@ -270,8 +265,9 @@ impl Session {
 
     pub fn windows(&mut self) -> Result<Value, PilotError> {
         let mut res = self.call_ui(json!({ "op": "list_windows" }))?;
-        if let Some(obj) = res.as_object_mut() {
-            obj.insert("selected_window".to_owned(), json!(self.selected_window));
+        res["selected_window"] = json!(self.selected_window);
+        if self.selection_required {
+            res["selection_required"] = json!(true);
         }
         Ok(res)
     }
@@ -283,6 +279,11 @@ impl Session {
                     "Unknown select_window field: {key}"
                 )));
             }
+        }
+        if self.selection_required && !args.contains_key("window") {
+            return Err(PilotError::bad_request(
+                "After reconnect, specify window or explicit null",
+            ));
         }
         let target = match args.remove("window") {
             None | Some(Value::Null) => None,
@@ -305,7 +306,9 @@ impl Session {
                 ));
             }
         }
+        self.selection_required = false;
         self.selected_window = target;
+        self.last_diff = json!({});
         self.frame = None;
         let mut frame = self.observe(false, None, Duration::from_secs(5))?;
         if let Some(obj) = frame.as_object_mut() {
@@ -317,7 +320,8 @@ impl Session {
     fn summary(&self) -> Map<String, Value> {
         let mut out = Map::new();
         if let Some(frame) = &self.frame {
-            for k in ["layer", "focus", "state", "screenshot"] {
+            out.insert("revision".into(), json!(self.revision));
+            for k in ["window", "surface", "layer", "focus", "state", "screenshot"] {
                 if let Some(v) = frame.get(k) {
                     out.insert(k.to_owned(), v.clone());
                 }
@@ -326,27 +330,8 @@ impl Session {
         out
     }
 
-    pub fn expect(&mut self, mut args: Map<String, Value>) -> Result<Value, PilotError> {
-        let timeout_secs = match args.remove("timeout") {
-            Some(v) => v
-                .as_f64()
-                .ok_or_else(|| PilotError::bad_request("timeout must be a number"))?,
-            None => 5.0,
-        };
-        if !(timeout_secs > 0.0 && timeout_secs <= 60.0) {
-            return Err(PilotError::bad_request("timeout must be in (0, 60]"));
-        }
-        let condition = Value::Object(args);
-        let label = dump_compact(&condition);
-        poll_until(Duration::from_secs_f64(timeout_secs), &label, || {
-            self.observe(false, None, Duration::from_secs(5))?;
-            let frame = self.frame.as_ref().unwrap();
-            if matches(frame, &condition)? {
-                Ok(Some(()))
-            } else {
-                Ok(None)
-            }
-        })?;
+    pub fn expect(&mut self, args: Map<String, Value>) -> Result<Value, PilotError> {
+        let condition = Expectation::parse(Value::Object(args))?.verify(self)?;
         let mut out = self.summary();
         out.insert("verified".to_owned(), condition);
         Ok(Value::Object(out))
@@ -370,24 +355,14 @@ impl Session {
                 .to_owned(),
             None => "visible".to_owned(),
         };
-        let timeout_secs = match args.remove("timeout") {
-            Some(v) => v
-                .as_f64()
-                .ok_or_else(|| PilotError::bad_request("timeout must be a number"))?,
-            None => 5.0,
-        };
-        if !(timeout_secs > 0.0 && timeout_secs <= 60.0) {
-            return Err(PilotError::bad_request("timeout must be in (0, 60]"));
-        }
+        let timeout = timeout(&mut args)?;
         let (condition, effective_target) = wait_for_condition(&target, &state)?;
         let label = format!("{} to be {state}", dump_compact(&target));
-        poll_until(Duration::from_secs_f64(timeout_secs), &label, || {
-            self.observe(false, None, Duration::from_secs(5))?;
-            let frame = self.frame.as_ref().unwrap();
-            Ok(matches(frame, &condition)?.then_some(()))
+        let deadline = Instant::now() + timeout;
+        let exposed = poll_until_deadline(deadline, &label, |dl| {
+            let exposed = self.observe_until(false, None, dl)?;
+            Ok(matches(&exposed, &condition)?.then_some(exposed))
         })?;
-        let frame = self.frame.as_ref().unwrap();
-        let exposed = expose(frame, self.revision, &self.session_tag);
         let nodes = exposed
             .get("nodes")
             .and_then(Value::as_array)
@@ -406,6 +381,11 @@ impl Session {
     /// Dispatch exactly one action to the host (never auto-retried).
     pub fn action(&mut self, op: &str, mut args: Map<String, Value>) -> Result<Value, PilotError> {
         self.last_diff = json!({});
+        self.outcome = Outcome::NotSent;
+        if !ACTIONS.contains(&op) {
+            return Err(PilotError::bad_request("Expected an input operation"));
+        }
+        let expectation = args.remove("expect").map(Expectation::parse).transpose()?;
         if self.frame.is_none() {
             return Err(PilotError::bad_request("Observe before acting"));
         }
@@ -440,6 +420,9 @@ impl Session {
             .position(|n| n.get("ref").and_then(Value::as_str) == Some(matched_ref))
             .ok_or_else(|| PilotError::stale_ref("Target vanished"))?;
         let raw_node = &before["nodes"][index];
+        if args.contains_key("window") || args.contains_key("op") {
+            return Err(PilotError::bad_request("Use select_window before acting"));
+        }
         if args.contains_key("guard") {
             return Err(PilotError::bad_request("Guard is internal"));
         }
@@ -449,13 +432,24 @@ impl Session {
         });
         let mut payload = args;
         payload.insert("op".to_owned(), Value::String(op.to_owned()));
+        // Reject malformed input before entering the uncertain dispatch phase.
+        serde_json::from_value::<crate::protocol::Operation>(Value::Object(payload.clone()))
+            .map_err(|e| PilotError::bad_request(e.to_string()))?;
         payload.insert("guard".to_owned(), guard);
 
         // Single write: never retry an action.
-        let ack = self.call_ui(self.with_window(Value::Object(payload)))?;
+        self.outcome = Outcome::Unknown;
+        let ack = self
+            .call_ui(self.with_window(Value::Object(payload)))
+            .inspect_err(|err| {
+                if matches!(err.code, code::STALE_REF | code::BAD_REQUEST) {
+                    self.outcome = Outcome::Rejected;
+                }
+            })?;
         if ack.get("dispatched").and_then(Value::as_bool) != Some(true) {
             return Err(PilotError::failed("Missing dispatch acknowledgement"));
         }
+        self.outcome = Outcome::Dispatched;
         let prev_surface = before.get("surface").and_then(Value::as_u64).unwrap_or(0);
         let ack_frame = ack.get("frame").and_then(Value::as_u64).unwrap_or(0);
         let mut closed_window: Option<u64> = None;
@@ -493,14 +487,24 @@ impl Session {
                 return Err(err);
             }
         }
-        let after = self.frame.as_ref().unwrap();
-        self.last_diff = diff(&before, after);
+        // Acknowledgement and a stable frame do not prove the intended effect.
+        // Only read again while checking the assertion, never resubmit the action.
+        let verification = expectation
+            .map(|condition| condition.verify(self))
+            .transpose();
+        if let Some(after) = &self.frame {
+            self.last_diff = diff(&before, after);
+        }
 
         let mut out = self.summary();
         out.insert(
             "dispatched".to_owned(),
             matched.get("id").cloned().unwrap_or(Value::Null),
         );
+        if let Some(verified) = verification? {
+            self.outcome = Outcome::Verified;
+            out.insert("verified".to_owned(), verified);
+        }
         out.insert("diff".to_owned(), self.last_diff.clone());
         if let Some(closed) = closed_window {
             out.insert("window_closed".to_owned(), json!(closed));
@@ -632,7 +636,10 @@ impl Session {
         self.wait_for(args)
     }
 
-    pub fn expect_condition(&mut self, expectation: &Expectation) -> Result<Value, PilotError> {
+    pub fn expect_condition(
+        &mut self,
+        expectation: &TypedExpectation,
+    ) -> Result<Value, PilotError> {
         self.expect(expectation.to_args()?)
     }
 
@@ -667,10 +674,13 @@ impl Session {
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            return Ok(json!({ "matches": find(nodes, target)? }));
+            return Ok(json!({ "matches": find(nodes, target)?, "revision": self.revision }));
         }
         if op == "diff" && args.is_empty() {
             return Ok(self.last_diff.clone());
+        }
+        if op == "snapshot" && !args.is_empty() {
+            return self.next_snapshot(args);
         }
         if matches!(op, "snapshot" | "screenshot") && args.is_empty() {
             self.settle()?;
@@ -711,16 +721,24 @@ impl Session {
 
     pub fn request(&mut self, command: Value) -> Value {
         let Some(obj) = command.as_object() else {
-            return json!({ "ok": false, "error": "Expected a JSON object" });
+            return Value::Object(error_map(&PilotError::bad_request(
+                "Expected a JSON object",
+            )));
         };
         let raw_op = obj.get("op").and_then(Value::as_str).unwrap_or("");
         let op = raw_op.strip_prefix("ui.").unwrap_or(raw_op).to_owned();
         let mut args = obj.clone();
         args.remove("op");
 
+        self.outcome = Outcome::NotSent;
         let step = self.trace.len() + 1;
         let start = Instant::now();
-        let mut result_map = match self.execute(&op, args.clone()) {
+        // Only a new command may establish a new connection. Never replay
+        // an interrupted action or collect its evidence from a new host.
+        let outcome = self
+            .ensure_connected()
+            .and_then(|_| self.execute(&op, args.clone()));
+        let mut result_map = match outcome {
             Ok(Value::Object(m)) => {
                 let mut out = m;
                 out.insert("ok".to_owned(), Value::Bool(true));
@@ -733,10 +751,11 @@ impl Session {
                 out
             }
             Err(err) => {
-                let mut out = Map::new();
-                out.insert("ok".to_owned(), Value::Bool(false));
-                out.insert("error".to_owned(), Value::String(err.to_string()));
-                if ACTIONS.contains(&op.as_str()) || op == "expect" || op == "wait_for" {
+                let mut out = error_map(&err);
+                if !self.transport_broken()
+                    && !self.selection_required
+                    && (ACTIONS.contains(&op.as_str()) || op == "expect" || op == "wait_for")
+                {
                     match self.observe(true, None, Duration::from_secs(5)) {
                         Ok(_) => {
                             for (k, v) in self.summary() {
@@ -755,6 +774,13 @@ impl Session {
             }
         };
 
+        if ACTIONS.contains(&op.as_str()) {
+            result_map.insert("outcome".to_owned(), json!(self.outcome));
+            if matches!(self.outcome, Outcome::Dispatched) && self.last_diff.get("state").is_some()
+            {
+                result_map.insert("diff".to_owned(), self.last_diff.clone());
+            }
+        }
         let elapsed_ms = (start.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
         let mut record = result_map.clone();
         record.insert("step".to_owned(), json!(step));
@@ -770,7 +796,14 @@ impl Session {
             }
         }
         self.trace.push(Value::Object(record));
-        let _ = self.save();
+        if let Err(save_err) = self.save() {
+            result_map.insert("save_error".to_owned(), Value::String(save_err.to_string()));
+            if result_map.get("ok").and_then(Value::as_bool) == Some(true) {
+                result_map.insert("ok".to_owned(), Value::Bool(false));
+                result_map.insert("code".to_owned(), Value::String(save_err.code.to_owned()));
+                result_map.insert("error".to_owned(), Value::String(save_err.to_string()));
+            }
+        }
 
         result_map.insert("step".to_owned(), json!(step));
         Value::Object(result_map)
@@ -789,17 +822,14 @@ impl Session {
         let actions_ok = self
             .trace
             .iter()
-            .filter(|s| {
-                s.get("op")
-                    .and_then(Value::as_str)
-                    .is_some_and(|op| ACTIONS.contains(&op))
-                    && s.get("ok").and_then(Value::as_bool) == Some(true)
-            })
+            .filter(|s| matches!(s["outcome"].as_str(), Some("dispatched" | "verified")))
             .count();
         let checks: Vec<&Value> = self
             .trace
             .iter()
-            .filter(|s| s.get("op").and_then(Value::as_str) == Some("expect"))
+            .filter(|s| {
+                s["op"] == "expect" || s["op"] == "wait_for" || s["args"].get("expect").is_some()
+            })
             .collect();
         let checks_ok = checks
             .iter()
@@ -872,7 +902,11 @@ impl Session {
                 } else {
                     "observed"
                 });
-            lines.push(format!("- {step} · `{op} {args}` · {effect}"));
+            let outcome = s["outcome"]
+                .as_str()
+                .map(|outcome| format!("{outcome} · "))
+                .unwrap_or_default();
+            lines.push(format!("- {step} · `{op} {args}` · {outcome}{effect}"));
             if let Some(shot) = s.get("screenshot").and_then(Value::as_str) {
                 lines.push(String::new());
                 lines.push(format!("![Step {step}]({shot})"));
@@ -886,8 +920,8 @@ impl Session {
     }
 }
 
-/// Lazily connects a `Session` on the first request and drops it after a transport error
-/// so subsequent requests reconnect cleanly without retrying the failed request.
+/// Lazily connects a `Session` on the first request and reconnects the transport after a
+/// transport error while preserving review state (`trace`, `notes`, `out_dir`, step numbering).
 pub struct LazySession {
     socket: PathBuf,
     method: String,
@@ -909,21 +943,16 @@ impl LazySession {
         if self.session.is_none() {
             let mut client = match SocketClient::connect(&self.socket, self.method.clone()) {
                 Ok(c) => c,
-                Err(err) => return json!({ "ok": false, "error": err.to_string() }),
+                Err(err) => return Value::Object(error_map(&err)),
             };
             if let Err(err) = client.hello() {
-                return json!({ "ok": false, "error": err.to_string() });
+                return Value::Object(error_map(&err));
             }
-            let session = match Session::new(client, self.out_dir.clone()) {
-                Ok(s) => s,
-                Err(err) => return json!({ "ok": false, "error": err.to_string() }),
+            self.session = match Session::new(client, self.out_dir.clone()) {
+                Ok(session) => Some(session),
+                Err(err) => return Value::Object(error_map(&err)),
             };
-            self.session = Some(session);
         }
-        let out = self.session.as_mut().unwrap().request(command);
-        if self.session.as_ref().is_some_and(Session::transport_broken) {
-            self.session = None;
-        }
-        out
+        self.session.as_mut().unwrap().request(command)
     }
 }

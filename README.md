@@ -9,7 +9,8 @@ Licensed under `MIT OR Apache-2.0`.
 Testing and automating native GPUI apps usually forces a choice between fragile pixel coordinates or bespoke per-app test harnesses. `gpui-pilot` gives any GPUI app a single, safe automation layer:
 
 - **Semantic tree + snapshot refs** — inspect live roles, IDs, accessible names, bounds, focus, and state without OCR.
-- **Guarded dispatch** — every action carries an opaque `(surface, token)` guard so stale clicks against a changed layout fail fast instead of hitting the wrong control.
+- **Guarded dispatch & wire hardening** — every action carries an opaque `(surface, token)` guard so stale clicks against a changed layout fail fast instead of hitting the wrong control. Single-write action dispatch never retries an ambiguous write, and `SocketClient` enforces strict reply-envelope/schema validation with bounded timeouts.
+- **Inline `expect` & `snapshot(since)`** — attach `expect` postconditions directly to action commands/MCP tools (retrying observations only and reporting `outcome`: `not_sent`, `unknown`, `rejected`, `dispatched`, `verified`), or pass `since` to `snapshot` / `ui_snapshot` to wait for semantic UI changes.
 - **Overlay-aware screenshots** — composite primary windows and floating overlays (menus, popovers, prompts) with premultiplied alpha.
 - **Zero-boilerplate embedding** — `PilotServer::start_default` binds a private `0600` Unix socket with same-UID peer verification (`getpeereid` on macOS/BSD, `SO_PEERCRED` on Linux).
 - **Scriptable CLI & MCP** — drive apps from shell commands, strongly-typed Rust tests, interactive JSONL, or any MCP-compatible agent.
@@ -41,12 +42,12 @@ Testing and automating native GPUI apps usually forces a choice between fragile 
 | `compositor` | Premultiplied RGBA layer compositing with offset and clipping, plus base64 PNG encoding. |
 | `locator` | Strongly-typed `Locator`, `WaitState`, and `Expectation` builders. |
 | `server` | Cross-platform `UnixRpcServer` (`--no-default-features` safe) and macOS GPUI `PilotServer` / `PilotServerBuilder`. |
-| `host` | `UiReviewHost` trait, `HostSurface`, `OverlaySurface`, and zero-boilerplate `SimpleHost`. |
+| `host` | `UiReviewHost` trait (`primary_layer()`, `guard_context()`), `HostSurface`, `OverlaySurface`, and zero-boilerplate `SimpleHost`. |
 | `prompt` | Accessible GPUI modal prompt builder (`install_prompt_builder`) replacing native `NSAlert` sheets during offscreen/automated runs. |
 | `engine` | Scene inspection, 2D fallback hit-testing, guarded pointer/keyboard/text/scroll/drag/resize dispatch, and background PNG encoding. |
-| `client` | `SocketClient`, stateful `Session` (writes `report.md`, `steps.json`, PNGs), typed locator methods, and reconnecting `LazySession`. |
-| `mcp` | Stdio MCP JSON-RPC 2.0 server framing with 16 `ui_*` tools. |
-| `bin/gpui_pilot.rs` | Standalone CLI, interactive JSONL shell, and lazy stdio MCP server. |
+| `client` | Hardened `SocketClient` (`wire`), `observe` (`Expectation`, `snapshot(since)`), stateful `Session` (writes `report.md`, `steps.json`, PNGs), typed locator methods, and reconnecting `LazySession`. |
+| `mcp` | Stdio MCP JSON-RPC 2.0 server framing with 16 `ui_*` tools (including inline `expect` and `ui_snapshot` `since`). |
+| `bin/gpui_pilot.rs` | Standalone CLI, interactive/`--batch` JSONL shell, and lazy stdio MCP server. |
 
 ## 3-Line GPUI Integration
 
@@ -58,7 +59,7 @@ let _pilot = PilotServer::start_default("/tmp/my-app-pilot.sock", cx)
     .expect("start gpui-pilot server");
 ```
 
-Keep the returned `PilotServerHandle` alive for as long as you want automation enabled; dropping it stops the accept loop and removes the socket file. For custom window enumeration or overlay layers, implement `UiReviewHost` and use `PilotServer::start(...)` or `PilotServerBuilder`.
+Keep the returned `PilotServerHandle` alive for as long as you want automation enabled; dropping it stops the accept loop and removes the socket file. For custom window enumeration, overlay layers, primary layer naming (`primary_layer()`), or stable guard identity fields (`guard_context()`), implement `UiReviewHost` and use `PilotServer::start(...)` or `PilotServerBuilder`.
 
 ## Typed `Locator` Rust API
 
@@ -116,13 +117,16 @@ Every subcommand supports `--socket <path>`, `--method <name>`, `--out <dir>`, `
 | `gpui-pilot resize <width> <height>` | Resize the active window (`320x240..4096x3072`). |
 | `gpui-pilot wait-for [SELECTOR]` | Poll until `--state visible\|hidden\|focused\|enabled\|disabled\|hit` (default timeout `5s`). |
 | `gpui-pilot mcp` | Run as a lazy stdio MCP JSON-RPC 2.0 server. |
-| `gpui-pilot shell` | Interactive newline-delimited JSON shell (default when no subcommand is given). |
+| `gpui-pilot shell [--batch]` | Interactive newline-delimited JSON shell (default when no subcommand is given); `--batch` stops on the first failure and requires a successful assertion after the last input. |
 
 Backward-compatible invocations continue to work:
 
 ```sh
 # Interactive JSONL shell
 gpui-pilot --socket /tmp/app.sock --out target/ui-review
+
+# Batch JSONL shell (fail-fast, requires assertion after last input)
+gpui-pilot --socket /tmp/app.sock --batch --out target/ui-review
 
 # Legacy MCP flag
 gpui-pilot --socket /tmp/app.sock --mcp --out target/ui-review

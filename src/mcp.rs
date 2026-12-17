@@ -2,12 +2,23 @@
 
 use serde_json::{json, Value};
 
+#[cfg(unix)]
 use crate::client::{LazySession, Session};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub fn tool_definitions() -> Vec<Value> {
-    vec![
+    let expectation = json!({
+        "type": "object", "additionalProperties": false, "minProperties": 1,
+        "properties": {
+            "state": { "type": "object", "minProperties": 1 },
+            "layer": { "type": "string" }, "focus": { "type": "string" },
+            "target": { "type": "object", "minProperties": 1 },
+            "count": { "type": "integer", "minimum": 0 },
+            "timeout": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 }
+        }
+    });
+    let mut tools = vec![
         json!({
             "name": "ui_windows",
             "description": "List open inspectable application windows front-to-back.",
@@ -26,8 +37,14 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ui_snapshot",
-            "description": "Settle layout and observe the current UI accessibility tree without taking a screenshot.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "description": "Observe the UI tree. Pass the latest revision as since to wait for a change. Check changed and reuse the new revision.",
+            "inputSchema": {
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "since": {"type": "integer", "minimum": 1},
+                    "timeout": {"type":"number", "exclusiveMinimum": 0, "maximum": 60}
+                }
+            }
         }),
         json!({
             "name": "ui_screenshot",
@@ -144,18 +161,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "ui_expect",
             "description": "Poll until state, layer, focus, or selector target assertions hold.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "state": { "type": "object" },
-                    "layer": { "type": "string" },
-                    "focus": { "type": "string" },
-                    "target": { "type": "object" },
-                    "count": { "type": "integer" },
-                    "timeout": { "type": "number" }
-                },
-                "additionalProperties": false
-            }
+            "inputSchema": expectation
         }),
         json!({
             "name": "ui_wait_for",
@@ -163,12 +169,12 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "object" },
+                    "target": { "type": "object", "minProperties": 1 },
                     "state": {
                         "type": "string",
                         "enum": ["visible", "hidden", "focused", "enabled", "disabled", "hit"]
                     },
-                    "timeout": { "type": "number" }
+                    "timeout": { "type": "number", "exclusiveMinimum": 0, "maximum": 60 }
                 },
                 "required": ["target"],
                 "additionalProperties": false
@@ -188,7 +194,20 @@ pub fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }
         }),
-    ]
+    ];
+    for tool in &mut tools {
+        if tool["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("ui_"))
+            .is_some_and(|op| crate::protocol::ACTIONS.contains(&op))
+        {
+            tool["inputSchema"]["properties"]["expect"] = expectation.clone();
+            tool["inputSchema"]["properties"]["expect"]["description"] = json!(
+                "Optional postcondition. Input is dispatched once, then only observations are retried. Check outcome before taking any further action."
+            );
+        }
+    }
+    tools
 }
 
 fn rpc_ok(id: Value, result: Value) -> Value {
@@ -242,6 +261,12 @@ where
             let Some(op) = name.strip_prefix("ui_") else {
                 return Some(rpc_err(id, -32602, format!("Unknown tool: {name}")));
             };
+            if params
+                .get("arguments")
+                .is_some_and(|args| !args.is_object())
+            {
+                return Some(rpc_err(id, -32602, "Expected an arguments object"));
+            }
             let mut cmd = params
                 .get("arguments")
                 .and_then(Value::as_object)
@@ -264,6 +289,7 @@ where
 }
 
 /// Handle a single MCP JSON-RPC 2.0 request. Returns `None` for notifications.
+#[cfg(unix)]
 pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     if method == "tools/call" && session.is_none() {
@@ -282,6 +308,7 @@ pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<V
 
 /// Handle a single MCP JSON-RPC 2.0 request backed by a lazily connecting session.
 /// Connection failures are reported in `tools/call` with `isError: true` so the server stays alive.
+#[cfg(unix)]
 pub fn handle_message_lazy(msg: Value, lazy: &mut LazySession) -> Option<Value> {
     handle_message_with(msg, |cmd| lazy.request(cmd))
 }
@@ -292,14 +319,14 @@ mod tests {
 
     #[test]
     fn mcp_initialize_and_tools_list_framing() {
-        let init = handle_message(
+        let init = handle_message_with(
             json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
                 "params": { "protocolVersion": MCP_PROTOCOL_VERSION }
             }),
-            None,
+            |_| unreachable!(),
         )
         .unwrap();
         assert_eq!(init["jsonrpc"], "2.0");
@@ -307,15 +334,15 @@ mod tests {
         assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
         assert_eq!(init["result"]["serverInfo"]["name"], "gpui-pilot");
 
-        assert!(handle_message(
+        assert!(handle_message_with(
             json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-            None,
+            |_| unreachable!(),
         )
         .is_none());
 
-        let list = handle_message(
+        let list = handle_message_with(
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-            None,
+            |_| unreachable!(),
         )
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
@@ -344,8 +371,59 @@ mod tests {
             assert!(names.contains(&expected), "missing MCP tool {expected}");
         }
         assert_eq!(names.len(), 16);
+        for tool in tools {
+            let op = tool["name"].as_str().unwrap().strip_prefix("ui_").unwrap();
+            let fields = &tool["inputSchema"]["properties"];
+            assert_eq!(
+                fields.get("expect").is_some(),
+                crate::protocol::ACTIONS.contains(&op)
+            );
+            assert_eq!(fields.get("since").is_some(), op == "snapshot");
+        }
     }
 
+    #[test]
+    fn ui_wait_for_schema_enforces_nonempty_target_and_bounded_timeout() {
+        let tools = tool_definitions();
+        let wait_for = tools
+            .iter()
+            .find(|t| t["name"] == "ui_wait_for")
+            .expect("ui_wait_for tool missing");
+        let props = &wait_for["inputSchema"]["properties"];
+        assert_eq!(
+            props["target"],
+            json!({ "type": "object", "minProperties": 1 })
+        );
+        assert_eq!(
+            props["timeout"],
+            json!({ "type": "number", "exclusiveMinimum": 0, "maximum": 60 })
+        );
+        assert_eq!(wait_for["inputSchema"]["required"], json!(["target"]));
+        assert_eq!(
+            wait_for["inputSchema"]["additionalProperties"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn mcp_forwards_inner_expect_only_on_valid_arguments() {
+        let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"ui_press","arguments":{"key":"enter","expect":{"focus":"page"}}}});
+        let result = handle_message_with(request.clone(), |cmd| {
+            assert_eq!(
+                cmd,
+                json!({"op":"press","key":"enter","expect":{"focus":"page"}})
+            );
+            json!({"ok":false,"outcome":"dispatched"})
+        })
+        .unwrap();
+        assert_eq!(result["result"]["isError"], true);
+        request["params"]["arguments"] = json!([]);
+        let error = handle_message_with(request, |_| unreachable!()).unwrap();
+        assert_eq!(error["error"]["code"], -32602);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn mcp_ping_and_lazy_missing_socket() {
         let ping =
