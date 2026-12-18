@@ -1,3 +1,5 @@
+mod common;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use gpui_pilot::mcp::MCP_PROTOCOL_VERSION;
 use gpui_pilot::protocol::PilotError;
@@ -51,6 +53,10 @@ fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostSt
     }));
     let state_bg = Arc::clone(&state);
     let server = UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         let mut st = state_bg.lock().unwrap();
         match op {
@@ -422,6 +428,10 @@ fn version_does_not_require_a_host() {
 
 fn spawn_mock_host_with_nodes(socket_path: PathBuf, nodes: Value) -> UnixRpcServer {
     UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         match op {
             "list_windows" => {
@@ -769,5 +779,174 @@ fn cli_source_location_and_duplicate_id_diagnostics() {
         wait_err.contains("did you mean 'hidden'?")
             && wait_err.contains("visible, hidden, focused, enabled, disabled, or hit"),
         "expected wait-for suggestion, got:\n{wait_err}"
+    );
+}
+
+#[test]
+fn doctor_forwards_window_and_passes_strict_operation_decoding() {
+    let dir = TempDir::new("gp-cli-doc-win");
+    let sock = dir.path().join("doc-win.sock");
+    let seen_observe_params = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_bg = Arc::clone(&seen_observe_params);
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        match params.get("op").and_then(Value::as_str).unwrap_or("") {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 1, "kind": "primary", "title": "Main", "focused": true, "active": true },
+                        { "window": 2, "kind": "secondary", "title": "Inspector", "focused": false, "active": false }
+                    ]
+                })));
+            }
+            "observe" => {
+                seen_bg.lock().unwrap().push(params.clone());
+                let win_id = params.get("window").and_then(Value::as_u64).unwrap_or(1);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": win_id,
+                    "surface": win_id,
+                    "frame": 1,
+                    "layer": "primary",
+                    "focus": "",
+                    "state": { "window": win_id },
+                    "nodes": [
+                        {
+                            "key": "win",
+                            "id": "window-root",
+                            "role": "Window",
+                            "name": "Inspector",
+                            "bounds": [0, 0, 800, 600],
+                            "token": "t-win",
+                            "children": ["dup1", "dup2", "anon"]
+                        },
+                        {
+                            "key": "dup1",
+                            "id": "dup-btn",
+                            "role": "Button",
+                            "name": "First",
+                            "bounds": [10, 10, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-1",
+                            "children": []
+                        },
+                        {
+                            "key": "dup2",
+                            "id": "dup-btn",
+                            "role": "Button",
+                            "name": "Second",
+                            "bounds": [10, 50, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-2",
+                            "children": []
+                        },
+                        {
+                            "key": "anon",
+                            "id": "",
+                            "role": "Button",
+                            "name": "Unnamed",
+                            "bounds": [10, 90, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-3",
+                            "children": []
+                        }
+                    ]
+                })));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unknown op: {other}")))),
+        }
+    })
+    .expect("bind doctor window mock");
+
+    let sock_s = sock.to_str().unwrap();
+    let out = run_cli(&["doctor", "--socket", sock_s, "--window", "2", "--json"]);
+    assert!(out.status.success(), "stderr: {}", stderr_str(&out));
+
+    let parsed: Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {parsed}");
+    assert!(warnings[0]
+        .as_str()
+        .is_some_and(|w| w.contains("lack a stable ID")));
+    assert!(warnings[1]
+        .as_str()
+        .is_some_and(|w| w.contains("#dup-btn (2x)")));
+
+    let observed = seen_observe_params.lock().unwrap();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0]["window"], 2);
+    assert_eq!(observed[0]["capture"], false);
+    assert!(observed[0].get("settled").is_none());
+}
+
+#[test]
+fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
+    let dir = TempDir::new("gp-cli-doc-err");
+    let sock = dir.path().join("doc-err.sock");
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        match params.get("op").and_then(Value::as_str).unwrap_or("") {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }
+                    ]
+                })));
+            }
+            "observe" => {
+                respond(Err(PilotError::bad_request("observe rejected by host")));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unknown op: {other}")))),
+        }
+    })
+    .expect("bind doctor observe-failure mock");
+
+    let sock_s = sock.to_str().unwrap();
+
+    // JSON mode must report diagnostics_checked: false, observation_error, and a warning
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(json_out.status.success(), "stderr: {}", stderr_str(&json_out));
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], false);
+    let obs_err = parsed["observation_error"]
+        .as_str()
+        .expect("observation_error string");
+    assert!(
+        obs_err.contains("observe rejected by host"),
+        "unexpected observation_error: {obs_err}"
+    );
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("control diagnostics skipped (observe failed:")
+                && w.contains("observe rejected by host")),
+        "expected observe failure warning in JSON, got: {parsed}"
+    );
+
+    // Text mode must print an explicit warning line instead of pretending to pass
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(text_out.status.success(), "stderr: {}", stderr_str(&text_out));
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: control diagnostics skipped (observe failed:")
+            && text.contains("observe rejected by host"),
+        "expected observe failure warning in text output, got:\n{text}"
     );
 }

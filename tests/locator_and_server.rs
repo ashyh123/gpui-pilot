@@ -1,3 +1,5 @@
+mod common;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use gpui_pilot::client::{LazySession, Session, SocketClient};
 use gpui_pilot::locator::{Expectation, Locator, WaitState};
@@ -58,6 +60,10 @@ fn spawn_fake_ui_server(
     let state_bg = Arc::clone(&state);
     let cfg = config.unwrap_or_else(|| ServerConfig::new(socket_path));
     let server = UnixRpcServer::bind(cfg, move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         let mut st = state_bg.lock().unwrap();
         match op {

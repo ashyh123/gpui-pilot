@@ -825,7 +825,7 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
 
-    let (unstable, duplicates) = collect_doctor_id_diagnostics(&mut client, window_count);
+    let diagnostics = collect_doctor_id_diagnostics(&mut client, window_count, cfg.window);
 
     if cfg.json_output {
         let mut out = json!({
@@ -836,35 +836,69 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
             "window_count": window_count,
             "windows": windows_res.get("windows").cloned().unwrap_or_else(|| json!([])),
         });
-        let warnings = build_doctor_warnings(&unstable, &duplicates);
-        if !warnings.is_empty() {
-            out["warnings"] = json!(warnings);
+        match &diagnostics {
+            DoctorDiagnostics::SkippedNoWindows => {
+                out["diagnostics_checked"] = json!(false);
+            }
+            DoctorDiagnostics::Checked {
+                unstable,
+                duplicates,
+            } => {
+                out["diagnostics_checked"] = json!(true);
+                let warnings = build_doctor_warnings(unstable, duplicates);
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+            }
+            DoctorDiagnostics::ObserveFailed(err) => {
+                out["diagnostics_checked"] = json!(false);
+                out["observation_error"] = json!(err);
+                out["warnings"] = json!([format!(
+                    "control diagnostics skipped (observe failed: {err})"
+                )]);
+            }
         }
         emit_json(&out);
     } else {
-        print_doctor_text(cfg, socket, &hello, window_count, &unstable, &duplicates);
+        print_doctor_text(cfg, socket, &hello, window_count, &diagnostics);
     }
     ExitCode::SUCCESS
+}
+
+enum DoctorDiagnostics {
+    SkippedNoWindows,
+    Checked {
+        unstable: Vec<UnstableControl>,
+        duplicates: Vec<(String, usize)>,
+    },
+    ObserveFailed(String),
 }
 
 fn collect_doctor_id_diagnostics(
     client: &mut SocketClient,
     window_count: usize,
-) -> (Vec<UnstableControl>, Vec<(String, usize)>) {
+    window: Option<u64>,
+) -> DoctorDiagnostics {
     if window_count == 0 {
-        return (Vec::new(), Vec::new());
+        return DoctorDiagnostics::SkippedNoWindows;
     }
-    let obs = match client.call_ui(json!({ "op": "observe", "capture": false, "settled": false })) {
+    let mut req = json!({ "op": "observe", "capture": false });
+    if let Some(w) = window {
+        req["window"] = json!(w);
+    }
+    let obs = match client.call_ui(req) {
         Ok(v) => v,
-        Err(_) => return (Vec::new(), Vec::new()),
+        Err(e) => return DoctorDiagnostics::ObserveFailed(e.to_string()),
     };
     let Some(nodes) = obs.get("nodes").and_then(Value::as_array) else {
-        return (Vec::new(), Vec::new());
+        return DoctorDiagnostics::ObserveFailed(
+            "observe response missing nodes array".to_owned(),
+        );
     };
-    (
-        find_unstable_id_controls(nodes),
-        find_duplicate_interactive_ids(nodes),
-    )
+    DoctorDiagnostics::Checked {
+        unstable: find_unstable_id_controls(nodes),
+        duplicates: find_duplicate_interactive_ids(nodes),
+    }
 }
 
 fn build_doctor_warnings(
@@ -896,8 +930,7 @@ fn print_doctor_text(
     socket: &Path,
     hello: &Value,
     window_count: usize,
-    unstable: &[UnstableControl],
-    duplicates: &[(String, usize)],
+    diagnostics: &DoctorDiagnostics,
 ) {
     let protocol = hello
         .get("protocol")
@@ -917,21 +950,34 @@ fn print_doctor_text(
     }
     println!("method: {}", cfg.method);
     println!("windows: {window_count}");
-    if !unstable.is_empty() {
-        let preview = format_unstable_preview(unstable, 3);
-        println!(
-            "warning: {} interactive control(s) lack a stable ID ({preview})",
-            unstable.len()
-        );
-        println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
-    }
-    if !duplicates.is_empty() {
-        let preview = format_duplicate_preview(duplicates, 3);
-        println!(
-            "warning: {} duplicate interactive ID(s) ({preview})",
-            duplicates.len()
-        );
-        println!("hint: give each interactive control a unique .id(\"...\")");
+    match diagnostics {
+        DoctorDiagnostics::SkippedNoWindows => {
+            println!("info: control diagnostics skipped (no open windows)");
+        }
+        DoctorDiagnostics::Checked {
+            unstable,
+            duplicates,
+        } => {
+            if !unstable.is_empty() {
+                let preview = format_unstable_preview(unstable, 3);
+                println!(
+                    "warning: {} interactive control(s) lack a stable ID ({preview})",
+                    unstable.len()
+                );
+                println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
+            }
+            if !duplicates.is_empty() {
+                let preview = format_duplicate_preview(duplicates, 3);
+                println!(
+                    "warning: {} duplicate interactive ID(s) ({preview})",
+                    duplicates.len()
+                );
+                println!("hint: give each interactive control a unique .id(\"...\")");
+            }
+        }
+        DoctorDiagnostics::ObserveFailed(err) => {
+            println!("warning: control diagnostics skipped (observe failed: {err})");
+        }
     }
 }
 

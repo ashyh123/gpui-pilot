@@ -1,3 +1,5 @@
+mod common;
+
 use gpui_pilot::client::LazySession;
 use gpui_pilot::mcp::{handle_message_lazy, MCP_PROTOCOL_VERSION};
 use serde_json::{json, Value};
@@ -164,43 +166,47 @@ fn mcp_wait_for_and_reconnect_over_unix_socket() {
             let reply = if method == "hello" {
                 json!({ "id": id, "result": { "protocol": 1 } })
             } else if method == "dev_verify_ui" {
-                observe_count += 1;
-                if observe_count == 1 {
-                    json!({
-                        "id": id,
-                        "result": {
-                            "ready": true,
-                            "surface": 1,
-                            "frame": 1,
-                            "layer": "primary",
-                            "focus": "page",
-                            "state": {},
-                            "nodes": [
-                                { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t1", "bounds": [0, 0, 800, 600], "children": [] }
-                            ]
-                        }
-                    })
-                } else if observe_count == 2 {
-                    json!({
-                        "id": id,
-                        "result": {
-                            "ready": true,
-                            "surface": 1,
-                            "frame": 2,
-                            "layer": "primary",
-                            "focus": "search",
-                            "state": {},
-                            "nodes": [
-                                { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t1", "bounds": [0, 0, 800, 600], "children": ["2"] },
-                                { "key": "2", "id": "search", "role": "TextInput", "name": "Search", "focused": true, "token": "t2", "bounds": [10, 10, 200, 30], "children": [] }
-                            ]
-                        }
-                    })
+                if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                    json!({ "id": id, "error": { "code": "bad_request", "message": err } })
                 } else {
-                    // Simulate abrupt host disconnect before replying.
-                    drop(writer1);
-                    drop(reader1);
-                    break;
+                    observe_count += 1;
+                    if observe_count == 1 {
+                        json!({
+                            "id": id,
+                            "result": {
+                                "ready": true,
+                                "surface": 1,
+                                "frame": 1,
+                                "layer": "primary",
+                                "focus": "page",
+                                "state": {},
+                                "nodes": [
+                                    { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t1", "bounds": [0, 0, 800, 600], "children": [] }
+                                ]
+                            }
+                        })
+                    } else if observe_count == 2 {
+                        json!({
+                            "id": id,
+                            "result": {
+                                "ready": true,
+                                "surface": 1,
+                                "frame": 2,
+                                "layer": "primary",
+                                "focus": "search",
+                                "state": {},
+                                "nodes": [
+                                    { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t1", "bounds": [0, 0, 800, 600], "children": ["2"] },
+                                    { "key": "2", "id": "search", "role": "TextInput", "name": "Search", "focused": true, "token": "t2", "bounds": [10, 10, 200, 30], "children": [] }
+                                ]
+                            }
+                        })
+                    } else {
+                        // Simulate abrupt host disconnect before replying.
+                        drop(writer1);
+                        drop(reader1);
+                        break;
+                    }
                 }
             } else {
                 panic!("unexpected method on conn 1: {method}");
@@ -225,20 +231,24 @@ fn mcp_wait_for_and_reconnect_over_unix_socket() {
             let reply = if method == "hello" {
                 json!({ "id": id, "result": { "protocol": 1 } })
             } else if method == "dev_verify_ui" {
-                json!({
-                    "id": id,
-                    "result": {
-                        "ready": true,
-                        "surface": 2,
-                        "frame": 1,
-                        "layer": "primary",
-                        "focus": "page",
-                        "state": {},
-                        "nodes": [
-                            { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t3", "bounds": [0, 0, 800, 600], "children": [] }
-                        ]
-                    }
-                })
+                if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                    json!({ "id": id, "error": { "code": "bad_request", "message": err } })
+                } else {
+                    json!({
+                        "id": id,
+                        "result": {
+                            "ready": true,
+                            "surface": 2,
+                            "frame": 1,
+                            "layer": "primary",
+                            "focus": "page",
+                            "state": {},
+                            "nodes": [
+                                { "key": "1", "id": "root", "role": "Window", "name": "App", "token": "t3", "bounds": [0, 0, 800, 600], "children": [] }
+                            ]
+                        }
+                    })
+                }
             } else {
                 panic!("unexpected method on conn 2: {method}");
             };
@@ -350,6 +360,8 @@ fn settle_waits_for_token_and_state_stability_with_identical_bounds() {
             let method = req["method"].as_str().unwrap_or("");
             let reply = if method == "hello" {
                 json!({ "id": id, "result": { "protocol": 1 } })
+            } else if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                json!({ "id": id, "error": { "code": "bad_request", "message": err } })
             } else {
                 observe_count += 1;
                 // Frames 1..=3 keep identical bounds, but change token (frame 2) and state (frame 3).
@@ -432,6 +444,8 @@ fn mcp_windows_and_select_window_route_subsequent_snapshots() {
             let params = &req["params"];
             let reply = if method == "hello" {
                 json!({ "id": id, "result": { "protocol": 1 } })
+            } else if let Err(err) = common::validate_ui_operation(params) {
+                json!({ "id": id, "error": { "code": "bad_request", "message": err } })
             } else if params["op"] == "list_windows" {
                 json!({
                     "id": id,
@@ -576,6 +590,8 @@ fn action_closing_pinned_window_unpins_and_falls_back_to_primary() {
             let params = &req["params"];
             let reply = if method == "hello" {
                 json!({ "id": id, "result": { "protocol": 1 } })
+            } else if let Err(err) = common::validate_ui_operation(params) {
+                json!({ "id": id, "error": { "code": "bad_request", "message": err } })
             } else if params["op"] == "list_windows" {
                 let mut windows = vec![json!({
                     "window": 1, "kind": "browser", "title": "Main", "focused": !window_2_open, "active": !window_2_open
