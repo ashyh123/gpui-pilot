@@ -4,7 +4,9 @@ From the repository root, run `./scripts/demo.sh` on macOS with Rust 1.100.0 or 
 
 The [smoke test](smoke.sh) uses a temporary private socket and keeps screenshots and the timeline in a fresh `target/pilot-runs/` directory. It verifies the same count, text input, hover, prompt, second window and timeline behavior with both backends.
 
-To keep a window running for your own CLI or MCP client, use the [build setup](../../docs/embedding.md). This example has its own workspace and lockfile.
+During `--watch`, copy the printed `export GPUI_PILOT_SOCKET=…` command into another terminal at the repository root and run `./target/debug/gpui-pilot snapshot`. Only events go to stdout, so you can pipe them into a JSONL reader.
+
+To choose a socket yourself, use the [build setup](../../docs/embedding.md). This example has its own workspace and lockfile.
 
 ```sh
 config=$(python3 scripts/prepare-gpui.py)

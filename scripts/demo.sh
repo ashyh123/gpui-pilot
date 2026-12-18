@@ -26,8 +26,9 @@ fi
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-none}"
 config=$(python3 scripts/prepare-gpui.py)
-cargo build --locked --bin gpui-pilot >&2
-set -- --locked --manifest-path examples/demo-app/Cargo.toml --config "$config"
+# Keep the two launch paths predictable even with a shared CARGO_TARGET_DIR.
+cargo build --locked --bin gpui-pilot --target-dir target >&2
+set -- --locked --manifest-path examples/demo-app/Cargo.toml --config "$config" --target-dir examples/demo-app/target
 if (( kit )); then
   set -- "$@" --features kit
 fi

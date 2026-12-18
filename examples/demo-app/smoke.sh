@@ -66,6 +66,9 @@ fi
 
 if [[ "${1:-}" == --watch ]]; then
   echo "Interact with the demo window. Press Ctrl-C to stop." >&2
+  echo "To connect from a second terminal in the repository root, run" >&2
+  echo "export GPUI_PILOT_SOCKET=$SOCK" >&2
+  echo "./target/debug/gpui-pilot snapshot" >&2
   "$PILOT_BIN" --socket "$SOCK" --method pilot --out "$OUT_DIR" --follow &
   FOLLOW_PID=$!
   wait "$FOLLOW_PID"

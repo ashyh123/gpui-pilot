@@ -25,6 +25,13 @@ cd gpui-pilot
 
 点击 Increment，输入一项待办，再悬停任务并尝试删除。观察终端的 JSONL，按 Ctrl-C 结束。加上 `--kit` 会使用 GPUI Kit 1.0.0 的实际按钮和应用根视图。省略它即可切回原生 GPUI。录制期间刷新 HTML 可以查看新增记录。
 
+想让另一个客户端同时操作这个窗口，可以在仓库根目录打开第二个终端，复制并执行第一个终端打印的 `export GPUI_PILOT_SOCKET=…` 命令，再运行下面两行。回到第一个终端就能看到点击和界面变化。
+
+```sh
+./target/debug/gpui-pilot snapshot
+./target/debug/gpui-pilot click --role Button --name Increment
+```
+
 | 来源 | 含义 |
 | --- | --- |
 | `platform` | GPUI 收到的平台输入，包括系统合成事件 |

@@ -26,6 +26,13 @@ The first run downloads dependencies, verifies the GPUI archive and applies a [s
 | `./scripts/demo.sh --kit` | Run the same checks with a GPUI Kit button and application root. |
 | `./scripts/demo.sh --kit --watch` | Interact with the Kit version while recording. |
 
+To try a second client during `--watch`, open another terminal in the repository root and copy the printed `export GPUI_PILOT_SOCKET=…` line. Then run the commands below. The first terminal shows the click followed by the UI changes.
+
+```sh
+./target/debug/gpui-pilot snapshot
+./target/debug/gpui-pilot click --role Button --name Increment
+```
+
 ## Install only the CLI
 
 ```sh
