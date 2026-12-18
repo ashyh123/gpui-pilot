@@ -252,7 +252,7 @@ fn on_event(w: &Window, input: Option<&PlatformInput>, cx: &mut App) {
             // independently reports actual hover transitions.
             if matches!(
                 input,
-                PlatformInput::MouseMove(_) | PlatformInput::ScrollWheel(_)
+                PlatformInput::MouseMove(_) | PlatformInput::Scroll(_)
             ) {
                 return;
             }
@@ -674,7 +674,7 @@ impl Watch {
                 };
                 data
             }
-            PlatformInput::ScrollWheel(e) => {
+            PlatformInput::Scroll(e) => {
                 let d = e.delta.pixel_delta(gpui::px(1.));
                 let t_us = self.started.elapsed().as_micros() as u64;
                 let surface = id(w.window_handle());

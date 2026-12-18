@@ -1,44 +1,16 @@
-# gpui-pilot Demo App
+# Pilot demo
 
-A standalone macOS GPUI application demonstrating every `gpui-pilot` feature:
+From the repository root, run `./scripts/demo.sh` on macOS with Rust 1.100.0 or later. Add `--kit` to swap in GPUI Kit's button and root. Add `--watch` to drive the window yourself and stream the timeline to stdout. Ctrl-C ends a live run.
 
-- **Built-in server** (`PilotServerBuilder` with `SimpleHost`, background mode, and accessible prompt builder)
-- **Accessible controls** (`#inc-btn`, `#dec-btn` disabled when count is `0`, `#reset-btn`, `#count-label`)
-- **Text input** (`#new-task-input` implementing `EntityInputHandler`, `Enter` to add, `Backspace`, `Escape` to clear/blur)
-- **Hover-reveal + confirmation prompt** (`.group(...)` task cards revealing delete buttons on hover, opening `#gpui-pilot-prompt` via `window.prompt(...)`)
-- **Multi-window** (`#open-inspector-btn` opens `#inspector-window` with `#close-inspector-btn` and `cmd-w` close handling)
+The [smoke test](smoke.sh) uses a temporary private socket and keeps screenshots and the timeline in a fresh `target/pilot-runs/` directory. It verifies the same count, text input, hover, prompt, second window and timeline behavior with both backends.
 
-## Building
+To keep a window running for your own CLI or MCP client, use the [build setup](../../docs/embedding.md). This example has its own workspace and lockfile.
 
-This package defines its own `[workspace]` table so the root crate's `cargo test --no-default-features` stays isolated.
-
-```bash
-cd examples/demo-app
-cargo build
+```sh
+config=$(python3 scripts/prepare-gpui.py)
+export GPUI_PILOT_SOCKET="$(mktemp -d /tmp/pilot.XXXXXX)/app.sock"
+echo "$GPUI_PILOT_SOCKET"
+cargo run --manifest-path examples/demo-app/Cargo.toml --locked --config "$config"
 ```
 
-To build against a local patched `vendor/zed/crates/gpui` checkout:
-
-```bash
-cargo build --config 'patch."https://github.com/zed-industries/zed".gpui.path="/path/to/vendor/zed/crates/gpui"'
-```
-
-## Running
-
-```bash
-./target/debug/gpui-pilot-demo --socket /tmp/demo.sock
-# Or in background mode (no activation / focus stealing):
-./target/debug/gpui-pilot-demo --background --socket /tmp/demo.sock
-```
-
-Environment variables `GPUI_PILOT_SOCKET` and `GPUI_PILOT_BACKGROUND=1` are also supported.
-
-## Smoke Test
-
-Run the end-to-end verification script (pass `PILOT_BIN` and `DEMO_BIN` if built elsewhere):
-
-```bash
-PILOT_BIN=/path/to/gpui-pilot \
-DEMO_BIN=/path/to/gpui-pilot-demo \
-./smoke.sh
-```
+Set the printed socket path as `GPUI_PILOT_SOCKET` in another terminal, then run `gpui-pilot doctor`. The demo always enables the local server. In a real app, gate it behind a development feature.

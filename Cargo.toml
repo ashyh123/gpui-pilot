@@ -3,15 +3,19 @@ name = "gpui-pilot"
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-publish = false
+description = "Inspect, drive and trace GPUI applications from Rust, the CLI or MCP"
+repository = "https://github.com/ashyh123/gpui-pilot"
+keywords = ["gpui", "testing", "automation", "mcp", "accessibility"]
+categories = ["development-tools::testing", "command-line-utilities"]
+readme = "README.md"
 
 [[bin]]
 name = "gpui-pilot"
 path = "src/bin/gpui_pilot.rs"
 
 [features]
-default = ["gpui"]
-gpui = ["dep:gpui"]
+default = []
+gpui = ["dep:gpui", "dep:gpui_platform_macos"]
 
 [dependencies]
 base64 = "0.22"
@@ -23,7 +27,7 @@ serde_json = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Pinned Zed revision matching patches/gpui-ui-review.patch.
-# To use a patched local checkout, add [patch."https://github.com/zed-industries/zed"]
-# in .cargo/config.toml pointing to your patched vendor/zed directory.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "ef075910c99ce2c8fd07da4174e7c3bb71513f35", optional = true }
+# Only a macOS application embedding the server needs the patched host.
+gpui = { version = "=0.3.0", default-features = false, optional = true }
+# Enable the upstream offscreen image path without patching Metal or AppKit.
+gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["test-support", "runtime_shaders", "font-kit"], optional = true }

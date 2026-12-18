@@ -3,8 +3,8 @@
 use gpui::{
     accesskit::{Action, Node, NodeId},
     point, px, size, App, Bounds, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta,
-    ScrollWheelEvent, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent,
+    Window,
 };
 use serde_json::{json, Value};
 
@@ -175,7 +175,7 @@ pub fn act(
             if node["role"] != "Window" && node["focused"] != true {
                 return Err(PilotError::bad_request("Keyboard target is not focused"));
             }
-            let key = Keystroke::parse(&key)
+            let key = Keystroke::parse_with_os(&key, cx.platform_info().os)
                 .map_err(|_| PilotError::bad_request("Invalid GPUI keystroke"))?;
             crate::timeline::pilot(w, cx, &node, "press", Some(&key));
             w.dispatch_keystroke(key.clone(), cx);
@@ -218,7 +218,7 @@ pub fn act(
             crate::timeline::pilot(w, cx, &node, "scroll", None);
             mouse_move(w, cx, p, false);
             w.dispatch_event(
-                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: p,
                     delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
                     touch_phase: gpui::TouchPhase::Moved,

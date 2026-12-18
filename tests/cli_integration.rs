@@ -407,3 +407,15 @@ fn cli_follow_rejects_batch_and_subcommands() {
         "expected clear --follow/subcommand mutual-exclusion error, got:\n{sub_err}"
     );
 }
+
+#[test]
+fn version_does_not_require_a_host() {
+    for flag in ["--version", "-V"] {
+        let output = run_cli(&[flag]);
+        assert!(output.status.success());
+        assert_eq!(
+            stdout_str(&output).trim(),
+            concat!("gpui-pilot ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

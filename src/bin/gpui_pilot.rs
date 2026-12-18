@@ -212,6 +212,7 @@ GLOBAL OPTIONS:
     --follow            Stream JSONL and record a timeline in a fresh --out directory
     --batch             Stop on first failure and require an assertion (shell mode)
     --mcp               Legacy flag equivalent to the `mcp` subcommand
+    -V, --version       Print the installed version
     -h, --help          Show help (use `<subcommand> --help` for details)
 
 SUBCOMMANDS:
@@ -1195,6 +1196,10 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if matches!(env::args().nth(1).as_deref(), Some("-V" | "--version")) {
+        println!("gpui-pilot {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let cfg = match parse_args() {
         Ok(c) => c,
         Err(msg) => {

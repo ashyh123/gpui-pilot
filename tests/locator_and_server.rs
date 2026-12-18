@@ -426,3 +426,36 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     drop(ui_server_2);
     assert!(!sock.exists(), "socket should be removed on drop");
 }
+
+#[test]
+fn binding_and_cleanup_preserve_files_links_and_replacement_servers() {
+    let dir = TempDir::new("gp-guard");
+    let path = dir.path().join("ui.sock");
+    let bind = || UnixRpcServer::bind(ServerConfig::new(&path), |_, _| {});
+    fs::write(&path, "keep").unwrap();
+    assert!(bind().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+
+    let other = dir.path().join("data");
+    fs::rename(&path, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(bind().is_err());
+    assert!(path.is_symlink());
+    fs::remove_file(&path).unwrap();
+
+    // A previous crash can leave a socket without a listener.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    let mut first = bind().unwrap();
+    assert!(bind().is_err());
+    first.stop();
+    let replacement = bind().unwrap();
+    drop(first);
+    assert!(SocketClient::connect(&path, "pilot")
+        .unwrap()
+        .hello()
+        .is_ok());
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "unrelated").unwrap();
+    drop(replacement);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated");
+}
