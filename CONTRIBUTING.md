@@ -2,6 +2,8 @@
 
 A useful first contribution is a small GPUI example that shows where a locator, focus change or timeline event differs from the visible UI. Include your OS, Rust version, GPUI version, optional Kit backend, steps, expected state and observed state. Preserve the first failing trace. Redact names, input, screenshots and project paths before sharing.
 
+If you are trying Pilot in an existing application, use the [field report outline](ROADMAP.md#field-report) to record the workflow and any setup blockers.
+
 ## Local checks
 
 The default crate contains the CLI and protocol. From a clean checkout on Unix, run
