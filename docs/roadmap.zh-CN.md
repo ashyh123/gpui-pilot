@@ -1,6 +1,6 @@
 # GPUI Pilot 开源计划书
 
-[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md)
+[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md)
 
 我们希望 GPUI 开发者能把一次意外的界面行为变成可重复运行的测试。开发者先亲手操作，沿时间线找到异常，再用 Rust、命令行或外部 AI 重走同一条路径，验证结果。
 
@@ -12,7 +12,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 ## 已有验证
 
-在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需要 [GPUI 补丁](../patches/gpui-0.3.0.patch)。这些是本地验证结果，独立项目的使用情况还有待验证。
+在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需要 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）的最小改动试用（仅改 `Cargo.toml` 和 `src/root.rs` 2 个源文件、共 +8 行），相关待加固问题已汇总至 [发布问题追踪](release-issues.md)。这些仍是本地验证结果，独立维护者接入与第二人复现仍有待验证。
 
 ## 第一阶段　让开发者写出第一个测试
 

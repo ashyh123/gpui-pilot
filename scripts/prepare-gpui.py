@@ -88,13 +88,26 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _read_verified_archive(path: Path, expected_sha256: str) -> bytes:
+    """Read an archive once without following symlinks and verify its SHA-256 checksum."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    data = bytearray()
+    with os.fdopen(fd, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            data.extend(chunk)
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise SystemExit(f"GPUI checksum mismatch in {path}")
+    return bytes(data)
+
+
 def prepare(archive, cache):
     cache = _validate_cache_path(cache)
     cache.mkdir(parents=True, exist_ok=True)
+    archive_bytes: bytes | None = None
     if archive is not None:
-        archive = _validate_archive_path(archive)
-        if _sha256_file(archive) != SHA256:
-            raise SystemExit(f"GPUI checksum mismatch in {archive}")
+        verified_archive = _validate_archive_path(archive)
+        archive_bytes = _read_verified_archive(verified_archive, SHA256)
     digest = _sha256_file(PATCH)[:16]
     dest = cache / f"gpui-{VERSION}-{digest}"
     config = dest / "pilot.toml"
@@ -108,19 +121,16 @@ def prepare(archive, cache):
 
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         stage = Path(tmp)
-        if archive is None:
-            archive = stage / "gpui.crate"
+        if archive_bytes is None:
+            downloaded = stage / "gpui.crate"
             subprocess.run(["curl", "--proto", "=https", "--fail", "--silent", "--show-error",
-                            "--retry", "2", "--max-time", "90", "-o", str(archive),
+                            "--retry", "2", "--max-time", "90", "-o", str(downloaded),
                             f"https://static.crates.io/crates/gpui/gpui-{VERSION}.crate"], check=True)
-            if _sha256_file(archive) != SHA256:
-                raise SystemExit("GPUI download did not match the pinned crates.io checksum")
+            archive_bytes = _read_verified_archive(downloaded, SHA256)
         tree = stage / "sdk/gpui"
         tree.mkdir(parents=True)
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        with os.fdopen(os.open(str(archive), flags), "rb") as archive_fh:
-            subprocess.run(["tar", "-xz", "--strip-components", "1"],
-                           cwd=tree, stdin=archive_fh, check=True)
+        subprocess.run(["tar", "-xz", "--strip-components", "1"],
+                       cwd=tree, input=archive_bytes, check=True)
         # Run git outside the enclosing checkout so a patch cannot silently skip src/.
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
         env["GIT_CEILING_DIRECTORIES"] = str(tree.parent)

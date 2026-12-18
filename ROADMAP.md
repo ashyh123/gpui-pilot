@@ -1,6 +1,6 @@
 # GPUI Pilot roadmap
 
-[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md)
+[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md) · [Release Issues](docs/release-issues.md)
 
 Pilot helps GPUI developers turn a surprising interaction into a repeatable test. A developer can perform the task by hand, inspect what changed, then use Rust, the CLI or an external agent to repeat it and check the result.
 
@@ -12,7 +12,7 @@ Keep the Rust library, CLI, MCP server and local timeline viewer open under [MIT
 
 ## Starting point
 
-At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently. The native host still needs a [GPUI patch](patches/gpui-0.3.0.patch). These are local results. We have yet to document an independent adoption.
+At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently. The native host still needs a [GPUI patch](patches/gpui-0.3.0.patch). A local minimal-diff trial on `vicanso/zedis` (`7a22557`) integrated Pilot with +8 lines across 2 source files (`Cargo.toml` and `src/root.rs`) and surfaced the hardening backlog tracked in [docs/release-issues.md](docs/release-issues.md). These are local results; independent maintainer adoption and second-person reproduction remain open.
 
 ## 1. Make the first test easy
 
