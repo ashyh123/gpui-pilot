@@ -6,25 +6,78 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.3.0"
 # crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
 SHA256 = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 PATCH = ROOT / "patches" / f"gpui-{VERSION}.patch"
+VERIFY_CMD = 'cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui'
+COMPATIBLE_VERSIONS = {"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}
+
+
+def _validate_cli_path(raw: str | os.PathLike[str], label: str) -> Path:
+    """Reject null bytes, '..' traversal components, and symlinks; return realpath."""
+    raw_str = os.fspath(raw)
+    if "\x00" in raw_str:
+        raise SystemExit(f"Invalid {label} path: null byte not allowed")
+    raw_path = Path(raw_str)
+    if ".." in raw_path.parts:
+        raise SystemExit(f"Invalid {label} path: '..' traversal component not allowed in {raw_str}")
+    if raw_path.is_symlink():
+        raise SystemExit(f"Invalid {label} path: symlinks are not allowed ({raw_str})")
+    real_path = Path(os.path.realpath(raw_path))
+    if real_path.is_symlink():
+        raise SystemExit(f"Invalid {label} path: symlinks are not allowed ({real_path})")
+    return real_path
+
+
+def _validate_archive_path(raw: str | os.PathLike[str]) -> Path:
+    """Validate --archive as a non-symlink regular .crate file."""
+    real_path = _validate_cli_path(raw, "--archive")
+    if not real_path.is_file():
+        raise SystemExit(f"Invalid --archive path: not a regular file ({real_path})")
+    if real_path.name != f"gpui-{VERSION}.crate" and not real_path.name.endswith(".crate"):
+        raise SystemExit(
+            f"Invalid --archive filename: expected gpui-{VERSION}.crate or *.crate, got {real_path.name}"
+        )
+    return real_path
+
+
+def _validate_cache_path(raw: str | os.PathLike[str]) -> Path:
+    """Validate --cache as a non-symlink directory path."""
+    real_path = _validate_cli_path(raw, "--cache")
+    if real_path.exists() and not real_path.is_dir():
+        raise SystemExit(f"Invalid --cache path: exists and is not a directory ({real_path})")
+    return real_path
+
+
+def _sha256_file(path: Path) -> str:
+    """Compute SHA-256 of a regular file without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def prepare(archive, cache):
-    cache = cache.resolve()
+    cache = _validate_cache_path(cache)
     cache.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(PATCH.read_bytes()).hexdigest()[:16]
+    if archive is not None:
+        archive = _validate_archive_path(archive)
+        if _sha256_file(archive) != SHA256:
+            raise SystemExit(f"GPUI checksum mismatch in {archive}")
+    digest = _sha256_file(PATCH)[:16]
     dest = cache / f"gpui-{VERSION}-{digest}"
     config = dest / "pilot.toml"
     # Cargo interprets paths in a config file relative to its parent's parent.
     expected = f'[patch.crates-io]\ngpui = {{ path = {json.dumps(dest.name + "/gpui")} }}\n'
-    if archive and hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit(f"GPUI checksum mismatch in {archive}")
     if dest.exists():
         if (dest.is_symlink() or not config.is_file() or config.read_text() != expected
                 or not (dest / "gpui/Cargo.toml").is_file()):
@@ -33,16 +86,16 @@ def prepare(archive, cache):
 
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         stage = Path(tmp)
-        if not archive:
+        if archive is None:
             archive = stage / "gpui.crate"
             subprocess.run(["curl", "--proto", "=https", "--fail", "--silent", "--show-error",
                             "--retry", "2", "--max-time", "90", "-o", str(archive),
                             f"https://static.crates.io/crates/gpui/gpui-{VERSION}.crate"], check=True)
-            if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
+            if _sha256_file(archive) != SHA256:
                 raise SystemExit("GPUI download did not match the pinned crates.io checksum")
         tree = stage / "sdk/gpui"
         tree.mkdir(parents=True)
-        subprocess.run(["tar", "-xzf", str(archive.resolve()), "--strip-components", "1"],
+        subprocess.run(["tar", "-xzf", str(archive), "--strip-components", "1"],
                        cwd=tree, check=True)
         # Run git outside the enclosing checkout so a patch cannot silently skip src/.
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
@@ -56,9 +109,144 @@ def prepare(archive, cache):
     return config
 
 
+def _load_toml(path: Path) -> dict:
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def _find_enclosing_workspace(app_dir: Path, app_manifest: dict) -> tuple[Path | None, dict | None]:
+    """Return (workspace_dir, workspace_manifest) if app_dir belongs to an enclosing workspace."""
+    if "workspace" in app_manifest:
+        return app_dir, app_manifest
+    for parent in app_dir.parents:
+        candidate = parent / "Cargo.toml"
+        if candidate.is_file():
+            data = _load_toml(candidate)
+            if "workspace" in data:
+                return parent, data
+    return None, None
+
+
+def _extract_gpui_dep(manifest: dict):
+    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+        deps = manifest.get(section)
+        if isinstance(deps, dict) and "gpui" in deps:
+            return deps["gpui"]
+    targets = manifest.get("target")
+    if isinstance(targets, dict):
+        for target_cfg in targets.values():
+            if isinstance(target_cfg, dict):
+                deps = target_cfg.get("dependencies")
+                if isinstance(deps, dict) and "gpui" in deps:
+                    return deps["gpui"]
+    return None
+
+
+def _fail_check(message: str, fix: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    print(f"fix: {fix}", file=sys.stderr)
+    print(f"verify: {VERIFY_CMD}", file=sys.stderr)
+    return 1
+
+
+def check_app(app_dir: str | os.PathLike[str]) -> int:
+    """Check whether <app-dir> is compatible with the gpui 0.3.0 [patch.crates-io] config."""
+    raw_str = os.fspath(app_dir)
+    if "\x00" in raw_str:
+        return _fail_check(
+            "invalid --check path: null byte not allowed",
+            "Pass a valid application directory containing Cargo.toml.",
+        )
+    app_path = Path(os.path.realpath(raw_str))
+    manifest_path = app_path / "Cargo.toml"
+    if not app_path.is_dir() or not manifest_path.is_file():
+        return _fail_check(
+            f"missing Cargo.toml in {app_path}",
+            f"Pass the directory containing your app's Cargo.toml (expected {manifest_path}).",
+        )
+
+    app_manifest = _load_toml(manifest_path)
+    ws_dir, ws_manifest = _find_enclosing_workspace(app_path, app_manifest)
+
+    lock_path = app_path / "Cargo.lock"
+    if not lock_path.is_file() and ws_dir is not None:
+        ws_lock = ws_dir / "Cargo.lock"
+        if ws_lock.is_file():
+            lock_path = ws_lock
+
+    lock_gpui = None
+    if lock_path.is_file():
+        lock_data = _load_toml(lock_path)
+        for pkg in lock_data.get("package", []):
+            if isinstance(pkg, dict) and pkg.get("name") == "gpui":
+                lock_gpui = pkg
+                break
+
+    dep = _extract_gpui_dep(app_manifest)
+    if isinstance(dep, dict) and dep.get("workspace") is True:
+        ws_deps = (ws_manifest or app_manifest).get("workspace", {}).get("dependencies", {})
+        dep = ws_deps.get("gpui") if isinstance(ws_deps, dict) else None
+
+    if dep is None and lock_gpui is None:
+        return _fail_check(
+            f"no gpui dependency found in {manifest_path}"
+            + (f" or {lock_path}" if lock_path.is_file() else ""),
+            f'Add `gpui = "{VERSION}"` to [dependencies] in {manifest_path}.',
+        )
+
+    if isinstance(dep, dict):
+        if "git" in dep or "path" in dep:
+            source_kind = "git" if "git" in dep else "path"
+            source_val = dep[source_kind]
+            return _fail_check(
+                f"gpui is sourced from {source_kind} ({source_val}) instead of crates.io; "
+                "pilot.toml's [patch.crates-io] will be unused and Pilot hooks will not be compiled",
+                f'Switch gpui in {manifest_path} to crates.io (`gpui = "{VERSION}"`), '
+                f"or patch your {source_kind} source directly with {PATCH}.",
+            )
+        version_req = dep.get("version")
+    elif isinstance(dep, str):
+        version_req = dep
+    else:
+        version_req = None
+
+    if version_req is not None:
+        normalized = version_req.strip()
+        if normalized not in COMPATIBLE_VERSIONS:
+            return _fail_check(
+                f"gpui version mismatch in {manifest_path}: found `{normalized}`, "
+                f"but pilot.toml only patches crates.io gpui {VERSION}",
+                f'Update gpui in {manifest_path} to `gpui = "={VERSION}"` (or `"{VERSION}"`) '
+                "and run `cargo update -p gpui`.",
+            )
+
+    if lock_gpui is not None:
+        lock_source = lock_gpui.get("source")
+        if isinstance(lock_source, str) and lock_source.startswith("git+"):
+            return _fail_check(
+                f"gpui in {lock_path} is resolved from git ({lock_source}) instead of crates.io; "
+                "pilot.toml's [patch.crates-io] will be unused",
+                f'Switch gpui to crates.io `gpui = "={VERSION}"` and run `cargo update -p gpui`.',
+            )
+        lock_version = lock_gpui.get("version")
+        if lock_version != VERSION:
+            return _fail_check(
+                f"gpui version mismatch in {lock_path}: found `{lock_version}`, "
+                f"but pilot.toml only patches gpui {VERSION}",
+                f'Update gpui to `"{VERSION}"` in {manifest_path} and run `cargo update -p gpui`.',
+            )
+
+    print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
+    return 0
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, help="use a local gpui-0.3.0.crate")
-    parser.add_argument("--cache", type=Path, default=ROOT / "target/pilot-sdk")
+    parser.add_argument("--archive", type=str, help="use a local gpui-0.3.0.crate")
+    parser.add_argument("--cache", type=str, default=str(ROOT / "target/pilot-sdk"))
+    parser.add_argument("--check", type=str, metavar="APP_DIR",
+                        help="check an app directory for gpui 0.3.0 patch compatibility")
     args = parser.parse_args()
+    if args.check is not None:
+        raise SystemExit(check_app(args.check))
     print(prepare(args.archive, args.cache))

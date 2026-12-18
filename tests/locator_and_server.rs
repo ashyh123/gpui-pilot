@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use gpui_pilot::client::{LazySession, Session, SocketClient};
 use gpui_pilot::locator::{Expectation, Locator, WaitState};
 use gpui_pilot::protocol::{code, PilotError};
-use gpui_pilot::server::{ServerConfig, UnixRpcServer};
+use gpui_pilot::server::{env_server_config, ServerConfig, UnixRpcServer};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -458,4 +458,59 @@ fn binding_and_cleanup_preserve_files_links_and_replacement_servers() {
     fs::write(&path, "unrelated").unwrap();
     drop(replacement);
     assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated");
+}
+
+#[test]
+fn env_server_config_parses_socket_method_and_background() {
+    use std::ffi::OsString;
+
+    // Unset, empty, or whitespace-only socket disables the server.
+    assert!(env_server_config(None, None, None).is_none());
+    assert!(env_server_config(Some(OsString::from("")), None, None).is_none());
+    assert!(env_server_config(Some(OsString::from("   \t\n ")), None, None).is_none());
+
+    // Socket set -> defaults: method = "pilot", background = false.
+    let (cfg, bg) = env_server_config(Some(OsString::from("/tmp/app.sock")), None, None)
+        .expect("socket should yield config");
+    assert_eq!(cfg.socket_path, PathBuf::from("/tmp/app.sock"));
+    assert_eq!(cfg.method, "pilot");
+    assert!(cfg.accept_legacy_method);
+    assert!(!bg);
+
+    // Background mode accepts "1" or ASCII case-insensitive "true".
+    for val in ["1", "true", "TRUE", "True"] {
+        let (_, bg) = env_server_config(
+            Some(OsString::from("/tmp/app.sock")),
+            None,
+            Some(val.to_owned()),
+        )
+        .expect("socket should yield config");
+        assert!(bg, "expected background=true for {val:?}");
+    }
+    for val in ["0", "false", "FALSE", "", "yes"] {
+        let (_, bg) = env_server_config(
+            Some(OsString::from("/tmp/app.sock")),
+            None,
+            Some(val.to_owned()),
+        )
+        .expect("socket should yield config");
+        assert!(!bg, "expected background=false for {val:?}");
+    }
+
+    // Custom method overrides default only when non-empty.
+    let (cfg, _) = env_server_config(
+        Some(OsString::from("/tmp/app.sock")),
+        Some("custom_ui".to_owned()),
+        None,
+    )
+    .expect("socket should yield config");
+    assert_eq!(cfg.method, "custom_ui");
+
+    let (cfg, _) = env_server_config(
+        Some(OsString::from("/tmp/app.sock")),
+        Some(String::new()),
+        None,
+    )
+    .expect("socket should yield config");
+    assert_eq!(cfg.method, "pilot");
 }

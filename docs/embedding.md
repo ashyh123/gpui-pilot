@@ -33,15 +33,14 @@ Add a field to the root view or app state that lives for the whole session. The 
 _pilot: Option<gpui_pilot::PilotServerHandle>,
 ```
 
-Inside its initializer, where `cx` is a GPUI app or view context, start the server only when the socket environment variable is present.
+Inside its initializer, where `cx` is a GPUI app or view context, start the server from the environment:
 
 ```rust
 #[cfg(all(target_os = "macos", debug_assertions, feature = "pilot"))]
-_pilot: std::env::var_os("GPUI_PILOT_SOCKET").map(|path| {
-    gpui_pilot::PilotServer::start_default(std::path::PathBuf::from(path), cx)
-        .expect("start GPUI Pilot")
-}),
+_pilot: gpui_pilot::PilotServer::start_from_env(cx).expect("start GPUI Pilot"),
 ```
+
+`PilotServer::start_from_env(cx)` reads `GPUI_PILOT_SOCKET` and `GPUI_PILOT_BACKGROUND` (returning `Ok(None)` when `GPUI_PILOT_SOCKET` is unset or empty), and unconditionally returns `Ok(None)` in release builds (`#[cfg(not(debug_assertions))]`) without binding any socket. Release builds should omit `--features pilot` and the `--config "$PILOT_CONFIG"` Cargo patch altogether (`cargo build --release`).
 
 Start one server per application. For multiple windows, keep the handle in shared app state. The example [demo app](../examples/demo-app/src/main.rs) keeps one handle on its primary view and opens an inspector as a second window. It explicitly retains GPUI 0.3's asynchronous window creation task using `detach_and_log_err`.
 
@@ -55,7 +54,12 @@ echo "$GPUI_PILOT_SOCKET"
 cargo run --features pilot --config "$PILOT_CONFIG"
 ```
 
-Use Rust 1.100.0 or newer. When the app already pins a different GPUI version, align versions first. The command-line patch affects dependency resolution and can change your app's Cargo.lock. Use a development worktree. Check `cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui` if Cargo warns that the patch is unused. Release builds should omit both the feature and the patch.
+Use Rust 1.100.0 or newer. When the app already pins a different GPUI version, align versions first. The command-line patch affects dependency resolution and can change your app's Cargo.lock. Use a development worktree. Release builds should omit both `--features pilot` and the `--config "$PILOT_CONFIG"` Cargo patch.
+
+### Troubleshooting
+
+- **Unused Cargo patch**: Run `python3 ../gpui-pilot/scripts/prepare-gpui.py --check` (or `cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui`) to verify the patched GPUI crate is wired into your dependency graph.
+- **Missing or unstable control IDs**: Add `.id("...")` (alongside `.role(...)` / `.aria_label(...)`) on interactive elements so `snapshot` and `click` targets stay stable across renders.
 
 In another terminal set `GPUI_PILOT_SOCKET` to the path printed above, then run `gpui-pilot doctor` and `gpui-pilot snapshot`. Use `gpui-pilot --follow --out ./run-01` on its own connection. A separate CLI or MCP client can drive the same app while the subscription is active.
 

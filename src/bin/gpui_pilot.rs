@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{self, BufRead, Write};
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -659,20 +660,47 @@ fn emit_error(json_mode: bool, msg: &str) {
 }
 
 fn connect_diagnostic(socket: &Path, err: &PilotError) -> String {
-    if !socket.exists() {
-        format!(
+    match std::fs::symlink_metadata(socket) {
+        Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => format!(
             "cannot reach {}: {err}\n\
-             hint: socket file does not exist. Start the target GPUI app with its pilot server enabled \
-             and verify --socket or GPUI_PILOT_SOCKET.",
+             hint: socket file does not exist. Check that the target GPUI app is running \
+             (debug build with `--features pilot`), GPUI_PILOT_SOCKET matches the app's socket path, \
+             and PilotServerHandle was not dropped (note: release builds keep the socket closed).",
             socket.display()
-        )
-    } else {
-        format!(
+        ),
+        Err(_) => format!(
             "cannot reach {}: {err}\n\
-             hint: socket exists but refused or dropped the connection. It may be stale from a crashed \
-             app or owned by a different user.",
+             hint: verify the socket path, permissions, and that the target GPUI app is running \
+             with `--features pilot`.",
             socket.display()
-        )
+        ),
+        Ok(meta) if !meta.file_type().is_socket() => format!(
+            "cannot reach {}: {err}\n\
+             hint: path exists as a non-socket file, directory, or symlink. Point `--socket` or \
+             GPUI_PILOT_SOCKET at the app's Unix socket path instead.",
+            socket.display()
+        ),
+        Ok(_) => {
+            let err_str = err.to_string();
+            if err_str.contains("Permission denied")
+                || err_str.contains("EACCES")
+                || err_str.contains("EPERM")
+            {
+                format!(
+                    "cannot reach {}: {err}\n\
+                     hint: socket exists but permission was denied. Check socket permissions or \
+                     whether the app is running under a different user.",
+                    socket.display()
+                )
+            } else {
+                format!(
+                    "cannot reach {}: {err}\n\
+                     hint: socket exists but refused or dropped the connection. It may be a stale \
+                     socket from an exited app, or the listener is not ready yet.",
+                    socket.display()
+                )
+            }
+        }
     }
 }
 
@@ -797,15 +825,38 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
 
+    let unstable = if window_count > 0 {
+        client
+            .call_ui(json!({ "op": "observe", "capture": false, "settled": false }))
+            .ok()
+            .and_then(|obs| {
+                obs.get("nodes")
+                    .and_then(Value::as_array)
+                    .map(|nodes| find_unstable_id_controls(nodes))
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     if cfg.json_output {
-        emit_json(&json!({
+        let mut out = json!({
             "ok": true,
             "socket": socket.display().to_string(),
             "method": cfg.method,
             "hello": hello,
             "window_count": window_count,
             "windows": windows_res.get("windows").cloned().unwrap_or_else(|| json!([])),
-        }));
+        });
+        if !unstable.is_empty() {
+            let preview = format_unstable_preview(&unstable, 3);
+            out["warnings"] = json!([format!(
+                "{} interactive control(s) lack a stable ID ({preview}); \
+                 add .id(\"my-control\").role(Role::Button).aria_label(\"...\")",
+                unstable.len()
+            )]);
+        }
+        emit_json(&out);
     } else {
         let protocol = hello
             .get("protocol")
@@ -825,6 +876,14 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
         }
         println!("method: {}", cfg.method);
         println!("windows: {window_count}");
+        if !unstable.is_empty() {
+            let preview = format_unstable_preview(&unstable, 3);
+            println!(
+                "warning: {} interactive control(s) lack a stable ID ({preview})",
+                unstable.len()
+            );
+            println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
+        }
     }
     ExitCode::SUCCESS
 }
@@ -1019,6 +1078,106 @@ fn print_action_summary(verb: &str, res: &Value) {
     println!("{verb}: {dispatched} (layer: {layer}, focus: {focus})");
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnstableControl {
+    role: String,
+    name: String,
+    ref_id: String,
+    id: String,
+}
+
+impl UnstableControl {
+    fn display_label(&self) -> String {
+        let mut out = if self.ref_id.is_empty() {
+            self.role.clone()
+        } else {
+            format!("[{}] {}", self.ref_id, self.role)
+        };
+        if !self.id.is_empty() {
+            out.push('#');
+            out.push_str(&self.id);
+        }
+        if !self.name.is_empty() {
+            out.push_str(&format!(" \"{}\"", self.name));
+        }
+        out
+    }
+}
+
+fn find_unstable_id_controls(nodes: &[Value]) -> Vec<UnstableControl> {
+    let mut out = Vec::new();
+    for node in nodes {
+        let role = node.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "Window" {
+            continue;
+        }
+        let clickable = node.get("clickable").and_then(Value::as_bool) == Some(true);
+        let interactive_role = matches!(
+            role,
+            "Button"
+                | "TextInput"
+                | "PasswordInput"
+                | "SearchInput"
+                | "CheckBox"
+                | "RadioButton"
+                | "Switch"
+                | "Slider"
+                | "MenuItem"
+                | "Tab"
+                | "Link"
+                | "ComboBox"
+        );
+        if !clickable && !interactive_role {
+            continue;
+        }
+        let id = node.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() || id.chars().all(|c| c.is_ascii_digit()) {
+            let name = node
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let ref_id = node
+                .get("ref")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            out.push(UnstableControl {
+                role: if role.is_empty() {
+                    "Node".to_owned()
+                } else {
+                    role.to_owned()
+                },
+                name,
+                ref_id,
+                id: id.to_owned(),
+            });
+        }
+    }
+    out
+}
+
+fn format_unstable_preview(controls: &[UnstableControl], limit: usize) -> String {
+    let shown: Vec<String> = controls
+        .iter()
+        .take(limit)
+        .map(UnstableControl::display_label)
+        .collect();
+    if controls.len() > limit {
+        format!("{}, +{} more", shown.join(", "), controls.len() - limit)
+    } else {
+        shown.join(", ")
+    }
+}
+
+fn is_not_found_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("found 0")
+        || lower.contains("not_found")
+        || lower.contains("not found")
+        || lower.contains("target vanished")
+}
+
 fn print_matches(res: &Value) {
     let matches = res
         .get("matches")
@@ -1027,6 +1186,10 @@ fn print_matches(res: &Value) {
         .unwrap_or(&[]);
     if matches.is_empty() {
         println!("No matching nodes.");
+        println!(
+            "hint: run `gpui-pilot snapshot` to inspect available nodes and ensure the control \
+             has a stable .id(\"...\") and accessible role/label"
+        );
         return;
     }
     for node in matches {
@@ -1146,6 +1309,14 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
     let val = match result {
         Ok(v) => v,
         Err(msg) => {
+            let msg = if is_not_found_error(&msg) {
+                format!(
+                    "{msg}\nhint: run `gpui-pilot snapshot` to inspect available nodes and ensure \
+                     the control has a stable .id(\"...\") and accessible role/label"
+                )
+            } else {
+                msg
+            };
             emit_error(cfg.json_output, &msg);
             return ExitCode::from(1);
         }
@@ -1158,7 +1329,20 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
 
     match cfg.subcommand {
         Subcommand::Windows => println!("{}", format_windows_table(&val)),
-        Subcommand::Snapshot => println!("{}", format_snapshot_tree(&val)),
+        Subcommand::Snapshot => {
+            println!("{}", format_snapshot_tree(&val));
+            if let Some(nodes) = val.get("nodes").and_then(Value::as_array) {
+                let unstable = find_unstable_id_controls(nodes);
+                if !unstable.is_empty() {
+                    let preview = format_unstable_preview(&unstable, 3);
+                    eprintln!(
+                        "hint: {} interactive control(s) lack a stable ID ({preview}); \
+                         add .id(\"...\") so selectors stay reliable",
+                        unstable.len()
+                    );
+                }
+            }
+        }
         Subcommand::Screenshot => {
             let file = val
                 .get("screenshot")
@@ -1218,7 +1402,9 @@ fn main() -> ExitCode {
     let Some(socket) = cfg.socket.clone() else {
         emit_error(
             cfg.json_output,
-            "--socket <path> or GPUI_PILOT_SOCKET is required (try --help)",
+            "--socket <path> or GPUI_PILOT_SOCKET is required (try --help)\n\
+             hint: start the target GPUI app in a debug build with `--features pilot` and set:\n  \
+             export GPUI_PILOT_SOCKET=/path/to/app.sock",
         );
         return ExitCode::from(2);
     };
@@ -1232,7 +1418,11 @@ fn main() -> ExitCode {
         ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("Pilot timeline: {e}");
+                if e.code == gpui_pilot::protocol::code::DISCONNECTED || !socket.exists() {
+                    emit_error(cfg.json_output, &connect_diagnostic(&socket, &e));
+                } else {
+                    eprintln!("Pilot timeline: {e}");
+                }
                 ExitCode::FAILURE
             }
         };

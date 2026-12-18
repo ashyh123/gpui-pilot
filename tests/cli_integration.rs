@@ -419,3 +419,238 @@ fn version_does_not_require_a_host() {
         );
     }
 }
+
+fn spawn_mock_host_with_nodes(socket_path: PathBuf, nodes: Value) -> UnixRpcServer {
+    UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        let op = params.get("op").and_then(Value::as_str).unwrap_or("");
+        match op {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }
+                    ]
+                })));
+            }
+            "observe" => {
+                let win_id = params.get("window").and_then(Value::as_u64).unwrap_or(100);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": win_id,
+                    "surface": win_id,
+                    "frame": 1,
+                    "layer": "primary",
+                    "focus": "",
+                    "state": { "window": win_id },
+                    "nodes": nodes
+                })));
+            }
+            other => {
+                respond(Err(PilotError::bad_request(format!("unknown op: {other}"))));
+            }
+        }
+    })
+    .expect("bind mock host with custom nodes")
+}
+
+#[test]
+fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
+    let dir = TempDir::new("gp-cli-sock-diag");
+
+    // 1. Missing --socket and GPUI_PILOT_SOCKET
+    let no_sock = Command::new(BIN)
+        .args(["doctor"])
+        .env_remove("GPUI_PILOT_SOCKET")
+        .output()
+        .expect("run doctor without socket");
+    assert!(!no_sock.status.success());
+    let no_sock_err = stderr_str(&no_sock);
+    assert!(
+        no_sock_err.contains("export GPUI_PILOT_SOCKET=")
+            && no_sock_err.contains("--features pilot"),
+        "expected setup instructions, got:\n{no_sock_err}"
+    );
+
+    // 2. Missing socket file
+    let missing_sock = dir.path().join("missing.sock");
+    let missing_out = run_cli(&["doctor", "--socket", missing_sock.to_str().unwrap()]);
+    assert!(!missing_out.status.success());
+    let missing_err = stderr_str(&missing_out);
+    assert!(
+        missing_err.contains("socket file does not exist")
+            && missing_err.contains("--features pilot")
+            && missing_err.contains("PilotServerHandle"),
+        "expected NotFound diagnostic, got:\n{missing_err}"
+    );
+
+    // 3. Non-socket file
+    let file_sock = dir.path().join("not-a-socket.txt");
+    fs::write(&file_sock, b"hello").expect("write regular file");
+    let file_out = run_cli(&["doctor", "--socket", file_sock.to_str().unwrap()]);
+    assert!(!file_out.status.success());
+    let file_err = stderr_str(&file_out);
+    assert!(
+        file_err.contains("non-socket"),
+        "expected non-socket diagnostic, got:\n{file_err}"
+    );
+
+    // 4. Stale socket (socket file exists, listener closed)
+    let stale_sock = dir.path().join("stale.sock");
+    {
+        let _listener = std::os::unix::net::UnixListener::bind(&stale_sock)
+            .expect("bind temporary unix listener");
+    }
+    let stale_out = run_cli(&["doctor", "--socket", stale_sock.to_str().unwrap()]);
+    assert!(!stale_out.status.success());
+    let stale_err = stderr_str(&stale_out);
+    assert!(
+        stale_err.contains("stale socket"),
+        "expected stale socket diagnostic, got:\n{stale_err}"
+    );
+
+    // 5. --follow on missing socket uses connect_diagnostic
+    let follow_out = run_cli(&["--follow", "--socket", missing_sock.to_str().unwrap()]);
+    assert!(!follow_out.status.success());
+    let follow_err = stderr_str(&follow_out);
+    assert!(
+        follow_err.contains("socket file does not exist") && follow_err.contains("hint:"),
+        "expected --follow connect_diagnostic, got:\n{follow_err}"
+    );
+}
+
+#[test]
+fn cli_unstable_id_diagnostics_in_doctor_snapshot_and_find() {
+    let dir = TempDir::new("gp-cli-id-diag");
+    let bad_sock = dir.path().join("unstable.sock");
+    let good_sock = dir.path().join("stable.sock");
+    let out_dir = dir.path().join("out");
+
+    let unstable_nodes = json!([
+        {
+            "key": "win",
+            "id": "window-root",
+            "role": "Window",
+            "name": "Main",
+            "bounds": [0, 0, 800, 600],
+            "token": "t-win",
+            "children": ["btn_empty", "btn_num"]
+        },
+        {
+            "key": "btn_empty",
+            "id": "",
+            "role": "Button",
+            "name": "Submit",
+            "bounds": [10, 10, 80, 30],
+            "clickable": true,
+            "hit": true,
+            "token": "t-empty",
+            "children": []
+        },
+        {
+            "key": "btn_num",
+            "id": "42",
+            "role": "Button",
+            "name": "Delete",
+            "bounds": [10, 50, 80, 30],
+            "clickable": true,
+            "hit": true,
+            "token": "t-num",
+            "children": []
+        }
+    ]);
+    let _bad_server = spawn_mock_host_with_nodes(bad_sock.clone(), unstable_nodes);
+    let (_good_server, _state) = spawn_mock_host(good_sock.clone());
+
+    let bad_s = bad_sock.to_str().unwrap();
+    let good_s = good_sock.to_str().unwrap();
+    let out_s = out_dir.to_str().unwrap();
+
+    // doctor (text) warns on empty "" and numeric "42" IDs
+    let doc_bad = run_cli(&["doctor", "--socket", bad_s]);
+    assert!(doc_bad.status.success(), "stderr: {}", stderr_str(&doc_bad));
+    let doc_bad_out = stdout_str(&doc_bad);
+    assert!(
+        doc_bad_out.contains("warning: 2 interactive control(s) lack a stable ID")
+            && doc_bad_out.contains("hint: add .id(\"my-control\").role(Role::Button)"),
+        "expected unstable ID warning in doctor, got:\n{doc_bad_out}"
+    );
+
+    // doctor (--json) includes warnings array
+    let doc_bad_json = run_cli(&["doctor", "--socket", bad_s, "--json"]);
+    assert!(doc_bad_json.status.success());
+    let parsed_bad: Value = serde_json::from_str(&stdout_str(&doc_bad_json)).unwrap();
+    assert_eq!(parsed_bad["ok"], true);
+    assert!(
+        parsed_bad["warnings"]
+            .as_array()
+            .is_some_and(|w| !w.is_empty()),
+        "expected warnings in doctor --json, got:\n{parsed_bad}"
+    );
+
+    // snapshot (text) keeps stdout tree intact and emits hint to stderr
+    let snap_bad = run_cli(&["snapshot", "--socket", bad_s, "--out", out_s]);
+    assert!(snap_bad.status.success());
+    let snap_bad_stdout = stdout_str(&snap_bad);
+    let snap_bad_stderr = stderr_str(&snap_bad);
+    assert!(snap_bad_stdout.contains("Button \"Submit\""));
+    assert!(snap_bad_stdout.contains("Button#42 \"Delete\""));
+    assert!(
+        snap_bad_stderr.contains("hint: 2 interactive control(s) lack a stable ID")
+            && snap_bad_stderr.contains(".id(\"...\")"),
+        "expected snapshot stderr hint, got:\n{snap_bad_stderr}"
+    );
+
+    // Clean host: doctor and snapshot emit no unstable-ID warnings
+    let doc_good = run_cli(&["doctor", "--socket", good_s]);
+    assert!(doc_good.status.success());
+    assert!(
+        !stdout_str(&doc_good).contains("lack a stable ID"),
+        "unexpected warning on clean host:\n{}",
+        stdout_str(&doc_good)
+    );
+
+    let doc_good_json = run_cli(&["doctor", "--socket", good_s, "--json"]);
+    assert!(doc_good_json.status.success());
+    let parsed_good: Value = serde_json::from_str(&stdout_str(&doc_good_json)).unwrap();
+    assert!(parsed_good.get("warnings").is_none());
+
+    let snap_good = run_cli(&["snapshot", "--socket", good_s, "--out", out_s]);
+    assert!(snap_good.status.success());
+    assert!(
+        stderr_str(&snap_good).is_empty(),
+        "unexpected stderr on clean snapshot:\n{}",
+        stderr_str(&snap_good)
+    );
+
+    // find with no matches and click on missing target emit actionable hints
+    let find_empty = run_cli(&[
+        "find",
+        "--socket",
+        good_s,
+        "--out",
+        out_s,
+        "--id",
+        "does-not-exist",
+    ]);
+    assert!(find_empty.status.success());
+    let find_out = stdout_str(&find_empty);
+    assert!(
+        find_out.contains("No matching nodes.") && find_out.contains("gpui-pilot snapshot"),
+        "expected find hint, got:\n{find_out}"
+    );
+
+    let click_missing = run_cli(&[
+        "click",
+        "--socket",
+        good_s,
+        "--out",
+        out_s,
+        "--id",
+        "does-not-exist",
+    ]);
+    assert!(!click_missing.status.success());
+    let click_err = stderr_str(&click_missing);
+    assert!(
+        click_err.contains("gpui-pilot snapshot") && click_err.contains(".id(\"...\")"),
+        "expected click not-found hint, got:\n{click_err}"
+    );
+}

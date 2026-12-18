@@ -18,8 +18,8 @@ At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c
 
 **Next change.** Take a small existing GPUI app outside this repository and publish the smallest working integration diff. Start with the [current embedding instructions](docs/embedding.md). Record each manual step before simplifying the API.
 
-- [ ] Reduce server startup to a few lines of Rust. Show where the handle lives, how to opt in and how to disable the listener in a release build.
-- [ ] Give actionable diagnostics for a missing socket, an unused Cargo patch and a control without a stable ID.
+- [x] Reduce server startup to a few lines of Rust (`PilotServer::start_from_env(cx)`). Show where the handle lives, how to opt in and how to disable the listener in a release build (`#[cfg(not(debug_assertions))]` returns `Ok(None)` in [docs/embedding.md](docs/embedding.md)).
+- [x] Give actionable diagnostics for a missing socket (`gpui-pilot doctor` / `--follow`), an unused Cargo patch (`scripts/prepare-gpui.py --check`) and a control without a stable ID (`doctor` / `snapshot` / `find`).
 - [ ] Ask a developer unfamiliar with Pilot to follow the guide unaided. Record setup time separately from downloads and compilation, files changed, retries and the first point of confusion.
 
 **Done when** that developer can inspect a control, perform one action, verify the resulting state and locate the change in the timeline. The integrated app must leave the Pilot socket closed in an ordinary release build.
@@ -44,7 +44,7 @@ If the same setup problem blocks two projects, fix it and retry before expanding
 
 ## 3. Reduce the GPUI patch
 
-- [ ] Map each hook to a test and a public API alternative, starting with frame inspection, hit testing and input observation. Include text entry and background operation in the inventory.
+- [x] Map each hook to a test and a public API alternative, starting with frame inspection, hit testing and input observation. Include text entry and background operation in the inventory. See [docs/patch-inventory.md](docs/patch-inventory.md).
 - [ ] Use the most common integration obstacle to select one small upstream proposal. Include a minimal app, a failing test and the expected behavior with observation disabled.
 - [ ] Remove a hook once a supported GPUI release provides equivalent behavior. Run both demo suites and the affected external workflow before updating the compatibility guide.
 

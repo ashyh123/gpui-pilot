@@ -42,6 +42,46 @@ impl ServerConfig {
     }
 }
 
+/// Parse Pilot server configuration from environment-like values.
+///
+/// Returns `None` when `socket` is `None` or empty/whitespace-only.
+/// Non-empty `method` overrides [`ServerConfig::method`].
+/// `background` values of `"1"` or ASCII case-insensitive `"true"` enable background mode.
+#[doc(hidden)]
+pub fn env_server_config(
+    socket: Option<std::ffi::OsString>,
+    method: Option<String>,
+    background: Option<String>,
+) -> Option<(ServerConfig, bool)> {
+    let socket = socket?;
+    if socket.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    let mut config = ServerConfig::new(PathBuf::from(socket));
+    if let Some(method) = method {
+        if !method.is_empty() {
+            config = config.method(method);
+        }
+    }
+    let bg = background
+        .as_deref()
+        .map(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    Some((config, bg))
+}
+
+#[cfg_attr(not(all(target_os = "macos", feature = "gpui")), allow(dead_code))]
+fn env_server_config_from_env() -> Option<(ServerConfig, bool)> {
+    env_server_config(
+        std::env::var_os("GPUI_PILOT_SOCKET"),
+        std::env::var("GPUI_PILOT_METHOD").ok(),
+        std::env::var("GPUI_PILOT_BACKGROUND").ok(),
+    )
+}
+
 /// Callback invoked when a client sends a reply for a JSON-RPC request.
 pub type RpcResponder = Box<dyn FnOnce(Result<Value, PilotError>) + Send + 'static>;
 
@@ -437,6 +477,15 @@ mod gpui_server {
             }
         }
 
+        pub fn from_env() -> Option<Self> {
+            let (config, background_mode) = env_server_config_from_env()?;
+            Some(Self {
+                config,
+                install_prompt: true,
+                background_mode,
+            })
+        }
+
         pub fn method(mut self, method: impl Into<String>) -> Self {
             self.config.method = method.into();
             self
@@ -528,6 +577,28 @@ mod gpui_server {
             cx: &mut gpui::App,
         ) -> Result<PilotServerHandle, PilotError> {
             Self::start(socket_path, SimpleHost, cx)
+        }
+
+        pub fn start_from_env(cx: &mut gpui::App) -> Result<Option<PilotServerHandle>, PilotError> {
+            Self::start_from_env_with(SimpleHost, cx)
+        }
+
+        pub fn start_from_env_with<H: UiReviewHost>(
+            host: H,
+            cx: &mut gpui::App,
+        ) -> Result<Option<PilotServerHandle>, PilotError> {
+            #[cfg(debug_assertions)]
+            {
+                let Some(builder) = PilotServerBuilder::from_env() else {
+                    return Ok(None);
+                };
+                builder.start(host, cx).map(Some)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = (host, cx);
+                Ok(None)
+            }
         }
     }
 }
