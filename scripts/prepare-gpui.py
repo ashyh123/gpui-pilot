@@ -19,32 +19,42 @@ VERIFY_CMD = 'cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui'
 COMPATIBLE_VERSIONS = {"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}
 
 
-def _allowed_path_bases() -> tuple[str, ...]:
-    return (
-        os.path.realpath(os.getcwd()),
-        os.path.realpath(ROOT),
-        os.path.realpath(tempfile.gettempdir()),
-        os.path.realpath(Path.home()),
-    )
-
-
-def _validate_cli_path(raw: str | os.PathLike[str], label: str) -> Path:
+def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
     """Reject null bytes, '..' traversal components, symlinks, and paths outside allowed roots."""
     raw_str = os.fspath(raw)
     if "\x00" in raw_str:
-        raise SystemExit(f"Invalid {label} path: null byte not allowed")
+        raise ValueError(f"Invalid {label} path: null byte not allowed")
     raw_path = Path(raw_str)
     if ".." in raw_path.parts:
-        raise SystemExit(f"Invalid {label} path: '..' traversal component not allowed in {raw_str}")
+        raise ValueError(f"Invalid {label} path: '..' traversal component not allowed in {raw_str}")
     if raw_path.is_symlink():
-        raise SystemExit(f"Invalid {label} path: symlinks are not allowed ({raw_str})")
+        raise ValueError(f"Invalid {label} path: symlinks are not allowed ({raw_str})")
     real_str = os.path.realpath(raw_path)
     if Path(real_str).is_symlink():
-        raise SystemExit(f"Invalid {label} path: symlinks are not allowed ({real_str})")
-    for base in _allowed_path_bases():
-        if os.path.commonpath([base, real_str]) == base:
-            return Path(real_str)
-    raise SystemExit(f"Invalid {label} path: outside allowed directories ({real_str})")
+        raise ValueError(f"Invalid {label} path: symlinks are not allowed ({real_str})")
+    cwd_base = os.path.realpath(os.getcwd())
+    root_base = os.path.realpath(ROOT)
+    tmp_base = os.path.realpath(tempfile.gettempdir())
+    home_base = os.path.realpath(Path.home())
+    if not (
+        real_str == cwd_base
+        or real_str.startswith(cwd_base + os.sep)
+        or real_str == root_base
+        or real_str.startswith(root_base + os.sep)
+        or real_str == tmp_base
+        or real_str.startswith(tmp_base + os.sep)
+        or real_str == home_base
+        or real_str.startswith(home_base + os.sep)
+    ):
+        raise ValueError(f"Invalid {label} path: outside allowed directories ({real_str})")
+    return Path(real_str)
+
+
+def _validate_cli_path(raw: str | os.PathLike[str], label: str) -> Path:
+    try:
+        return _validate_path_value(raw, label)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _validate_archive_path(raw: str | os.PathLike[str]) -> Path:
@@ -237,8 +247,8 @@ def _check_lock_gpui(lock_gpui: dict, lock_path: Path, manifest_path: Path) -> i
 def check_app(app_dir: str | os.PathLike[str]) -> int:
     """Check whether <app-dir> is compatible with the gpui 0.3.0 [patch.crates-io] config."""
     try:
-        app_path = _validate_cli_path(app_dir, "--check")
-    except SystemExit as exc:
+        app_path = _validate_path_value(app_dir, "--check")
+    except ValueError as exc:
         return _fail_check(str(exc), "Pass a valid application directory containing Cargo.toml.")
 
     manifest_path = app_path / "Cargo.toml"
