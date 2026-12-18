@@ -77,6 +77,10 @@ pub fn control(
     let x = f32::from(bounds.origin.x);
     let y = f32::from(bounds.origin.y);
     let position = painted.and_then(|_| sample_hit_point(window, id, x, y, w, h));
+    let handles_pointer = painted.is_some_and(|c| {
+        c.handles_pointer || position.is_some_and(|p| window.ui_review_handles_pointer(id, p))
+    });
+    let clickable = (n.supports_action(Action::Click) || handles_pointer) && !n.is_disabled();
     let mut value = json!({
         "key": id.0.to_string(),
         "id": painted.map_or("window", |c| c.id.as_str()),
@@ -84,7 +88,7 @@ pub fn control(
         "role": format!("{:?}", n.role()),
         "bounds": [x, y, w, h],
         "focused": focus == Some(id),
-        "clickable": n.supports_action(Action::Click) && !n.is_disabled(),
+        "clickable": clickable,
         "hit": position.is_some(),
     });
     if let Some(selected) = n.is_selected() {
@@ -99,9 +103,7 @@ pub fn control(
     if let Some(text) = n.value().filter(|_| n.role() != Role::PasswordInput) {
         value["value"] = json!(text);
     }
-    if n.is_disabled()
-        || (matches!(n.role(), Role::Button | Role::MenuItem) && !n.supports_action(Action::Click))
-    {
+    if n.is_disabled() || (matches!(n.role(), Role::Button | Role::MenuItem) && !clickable) {
         value["disabled"] = json!(true);
     }
     compute_guard_token(&mut value, root, focus, context);

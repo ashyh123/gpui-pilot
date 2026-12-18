@@ -208,7 +208,7 @@ index 1e993e6..13be2ad 100644
      }
 
      /// Requests that the operating system draw attention to this window.
-@@ -8042,6 +8080,58 @@ impl Window {
+@@ -8042,6 +8080,77 @@ impl Window {
          self.a11y.is_active()
      }
 
@@ -250,6 +250,25 @@ index 1e993e6..13be2ad 100644
 +            }
 +            if self.review_pointer_hitboxes.contains(candidate) {
 +                return false;
++            }
++        }
++        false
++    }
++
++    /// Whether `id` or an enclosing trigger hitbox at `position` handles pointer events.
++    pub fn ui_review_handles_pointer(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool {
++        let Some(control) = self.review_controls.get(&id) else { return false };
++        if control.handles_pointer {
++            return true;
++        }
++        let Some(wanted) = control.hitbox else { return false };
++        let hit = self.rendered_frame.hit_test(position);
++        let mut saw_wanted = false;
++        for candidate in hit.ids.iter().take(hit.hover_hitbox_count) {
++            if *candidate == wanted {
++                saw_wanted = true;
++            } else if saw_wanted && self.review_pointer_hitboxes.contains(candidate) {
++                return true;
 +            }
 +        }
 +        false

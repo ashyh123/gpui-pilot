@@ -6,7 +6,7 @@ Inventory of all modifications in [`patches/gpui-0.3.0.patch`](../patches/gpui-0
 
 ## 1. Summary Table
 
-Total: **7 hook groups** across **6 files** (326 diff lines in [`patches/gpui-0.3.0.patch`](../patches/gpui-0.3.0.patch)).
+Total: **7 hook groups** across **6 files** (345 diff lines in [`patches/gpui-0.3.0.patch`](../patches/gpui-0.3.0.patch)).
 
 | # | Hook Group | Patched File(s) | Key Symbols Added / Modified | Primary Purpose |
 |---|---|---|---|---|
@@ -14,7 +14,7 @@ Total: **7 hook groups** across **6 files** (326 diff lines in [`patches/gpui-0.
 | 2 | Local-only a11y inspection & cache bypass | `src/window.rs`, `src/window/a11y.rs`, `src/view.rs` | `Window::set_ui_review`, `Window::draw` (`review_controls`/`review_pointer_hitboxes` clear, `should_send_a11y_update`), `A11y::inspecting`, `A11y::sync_active_flag`, `A11y::platform_active`, `request_layout_view`, `paint_view` | Build the AccessKit `TreeUpdate` locally without activating the OS AX adapter or reading stale cached view layout/paint |
 | 3 | Frame & focus snapshot access | `src/window.rs`, `src/window/a11y/debug.rs`, `src/window/a11y.rs` | `Window::ui_review_frame`, `A11yDebug::review_frame`, `A11y::debug` (`pub(crate)`) | Expose last completed `TreeUpdate`, actual GPUI focused `NodeId`, and monotonic frame number |
 | 4 | Painted control geometry collection | `src/window.rs`, `src/elements/div.rs` | `ReviewControl`, `Window::review_controls`, `Window::ui_review_control`, `Interactivity::paint` | Record clipped logical bounds, leaf element ID string, hitbox ID, and pointer-handling flag per painted `div` |
-| 5 | Z-order & occlusion hit testing | `src/window.rs`, `src/elements/div.rs` | `Window::review_pointer_hitboxes`, `Window::ui_review_hit`, `Interactivity::paint` | Test whether a logical point hits a control's hitbox without being occluded by another pointer-handling hitbox |
+| 5 | Z-order & occlusion hit testing | `src/window.rs`, `src/elements/div.rs` | `Window::review_pointer_hitboxes`, `Window::ui_review_hit`, `Window::ui_review_handles_pointer`, `Interactivity::paint` | Test whether a logical point hits a control's hitbox without being occluded by another pointer-handling hitbox, or whether it / an enclosing hitbox handles pointer events |
 | 6 | Focused text input commit | `src/window.rs` | `Window::ui_review_input` | Commit text through the platform window's `InputHandler` (`take_input_handler` / `dispatch_input` / `set_input_handler`) |
 | 7 | Event & draw listener | `src/window.rs` | `UiReviewListener`, `Window::review_listener`, `Window::set_ui_review_listener`, `Window::new` (`on_input` wrapper), `Window::draw` (post-draw hook) | Subscribe to platform inputs (pre-dispatch) and completed draws (post-draw) for live timeline recording |
 
@@ -104,18 +104,18 @@ Total: **7 hook groups** across **6 files** (326 diff lines in [`patches/gpui-0.
 
 ---
 
-### 2.5 `ui_review_hit` + `review_pointer_hitboxes`
+### 2.5 `ui_review_hit` + `ui_review_handles_pointer` + `review_pointer_hitboxes`
 
 - **Exact patch file & symbols**:
-  - `src/window.rs`: `Window::review_pointer_hitboxes: FxHashSet<HitboxId>`, `pub fn Window::ui_review_hit(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool` (runs `self.rendered_frame.hit_test(position)` over `hit.ids.iter().take(hit.hover_hitbox_count)`, returning `true` if `control.hitbox` is reached before any hitbox in `self.review_pointer_hitboxes`, else `false`).
+  - `src/window.rs`: `Window::review_pointer_hitboxes: FxHashSet<HitboxId>`, `pub fn Window::ui_review_hit(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool` (runs `self.rendered_frame.hit_test(position)` over `hit.ids.iter().take(hit.hover_hitbox_count)`, returning `true` if `control.hitbox` is reached before any hitbox in `self.review_pointer_hitboxes`, else `false`), and `pub fn Window::ui_review_handles_pointer(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool` (returns `true` if `control.handles_pointer` is `true` or an enclosing hitbox after `control.hitbox` in `hit.ids.iter().take(hit.hover_hitbox_count)` is in `self.review_pointer_hitboxes`).
   - `src/elements/div.rs`: inside `Interactivity::paint` (when `window.a11y.inspecting && window.element_opacity() > 0.0`), computes `handles_pointer = !self.click_listeners.is_empty() || !self.mouse_down_listeners.is_empty() || self.drag_listener.is_some()`, and inserts `hit.id` into `window.review_pointer_hitboxes`.
 - **Call sites in `gpui-pilot`**:
-  - [`src/engine.rs`](../src/engine.rs#L54): `sample_hit_point` probes a 2D grid across control bounds using `window.ui_review_hit(id, *p)` to find an unoccluded click/hover point.
+  - [`src/engine.rs`](../src/engine.rs#L54): `sample_hit_point` probes a 2D grid across control bounds using `window.ui_review_hit(id, *p)` to find an unoccluded click/hover point; `control` checks `window.ui_review_handles_pointer(id, p)` to detect `mouse_down`-only / enclosing-trigger buttons.
   - [`src/timeline.rs`](../src/timeline.rs#L632): `target` checks `w.ui_review_hit(*key, pos)` to identify the topmost unoccluded control under a platform pointer event.
 - **Test / smoke-check coverage**:
   - [`examples/demo-app/smoke.sh`](../examples/demo-app/smoke.sh#L101-L132): `click`, `hover`, and modal prompt overlay (`#gpui-pilot-prompt` occluding underlying controls) exercise `ui_review_hit`.
 - **Behavior & overhead when disabled**:
-  - Guarded by `window.a11y.inspecting` in `div.rs`; `review_pointer_hitboxes` stays empty and `ui_review_hit` is never called.
+  - Guarded by `window.a11y.inspecting` in `div.rs`; `review_pointer_hitboxes` stays empty and `ui_review_hit` / `ui_review_handles_pointer` are never called.
 - **Public GPUI 0.3.0 API status & gap**:
   - `Window::rendered_frame` and `HitTest` / `hover_hitbox_count` are internal to `gpui::window`, and there is no public API to map an `accesskit::NodeId` to its `HitboxId` or test pointer-occlusion in z-order.
 - **Candidate upstream proposal shape**:

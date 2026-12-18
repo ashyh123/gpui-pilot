@@ -12,6 +12,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.3.0"
+CARGO_TOML = "Cargo.toml"
 # crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
 SHA256 = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 PATCH = ROOT / "patches" / f"gpui-{VERSION}.patch"
@@ -115,7 +116,7 @@ def prepare(archive, cache):
     expected = f'[patch.crates-io]\ngpui = {{ path = {json.dumps(dest.name + "/gpui")} }}\n'
     if dest.exists():
         if (dest.is_symlink() or not config.is_file() or config.read_text() != expected
-                or not (dest / "gpui/Cargo.toml").is_file()):
+                or not (dest / "gpui" / CARGO_TOML).is_file()):
             raise SystemExit(f"Unexpected cache contents at {dest}. Choose a fresh --cache.")
         return config
 
@@ -153,7 +154,7 @@ def _find_enclosing_workspace(app_dir: Path, app_manifest: dict) -> tuple[Path |
     if "workspace" in app_manifest:
         return app_dir, app_manifest
     for parent in app_dir.parents:
-        candidate = parent / "Cargo.toml"
+        candidate = parent / CARGO_TOML
         if candidate.is_file():
             data = _load_toml(candidate)
             if "workspace" in data:
@@ -278,7 +279,9 @@ def _check_manifest_gpui(dep, manifest_path: Path) -> int | None:
     return None
 
 
-def _check_lock_gpui(lock_gpui: dict, lock_path: Path, manifest_path: Path) -> int | None:
+def _check_lock_gpui(lock_gpui: dict | None, lock_path: Path, manifest_path: Path) -> int | None:
+    if lock_gpui is None:
+        return None
     lock_source = lock_gpui.get("source")
     if isinstance(lock_source, str) and lock_source.startswith("git+"):
         return _fail_check(
@@ -296,52 +299,72 @@ def _check_lock_gpui(lock_gpui: dict, lock_path: Path, manifest_path: Path) -> i
     return None
 
 
+def _check_all_patch_conflicts(
+    app_manifest: dict,
+    manifest_path: Path,
+    app_path: Path,
+    ws_dir: Path | None,
+    ws_manifest: dict | None,
+) -> int | None:
+    patch_err = _check_patch_conflict(app_manifest, manifest_path)
+    if patch_err is not None:
+        return patch_err
+    if ws_manifest is not None and ws_dir is not None and ws_dir != app_path:
+        return _check_patch_conflict(ws_manifest, ws_dir / CARGO_TOML)
+    return None
+
+
+def _handle_missing_gpui(
+    app_path: Path,
+    app_manifest: dict,
+    ws_manifest: dict | None,
+    manifest_path: Path,
+    lock_path: Path,
+) -> int:
+    if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest):
+        print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
+        return 0
+    lock_note = f" or {lock_path}" if lock_path.is_file() else ""
+    return _fail_check(
+        f"no gpui dependency found in {manifest_path}{lock_note}",
+        f'Add `gpui = "{VERSION}"` to [dependencies] in {manifest_path}.',
+    )
+
+
 def check_app(app_dir: str | os.PathLike[str]) -> int:
     """Check whether <app-dir> is compatible with the gpui 0.3.0 [patch.crates-io] config."""
     try:
         app_path = _validate_path_value(app_dir, "--check")
     except ValueError as exc:
-        return _fail_check(str(exc), "Pass a valid application directory containing Cargo.toml.")
+        return _fail_check(str(exc), f"Pass a valid application directory containing {CARGO_TOML}.")
 
-    manifest_path = app_path / "Cargo.toml"
+    manifest_path = app_path / CARGO_TOML
     if not app_path.is_dir() or not manifest_path.is_file():
         return _fail_check(
-            f"missing Cargo.toml in {app_path}",
-            f"Pass the directory containing your app's Cargo.toml (expected {manifest_path}).",
+            f"missing {CARGO_TOML} in {app_path}",
+            f"Pass the directory containing your app's {CARGO_TOML} (expected {manifest_path}).",
         )
 
     app_manifest = _load_toml(manifest_path)
     ws_dir, ws_manifest = _find_enclosing_workspace(app_path, app_manifest)
 
-    patch_err = _check_patch_conflict(app_manifest, manifest_path)
+    patch_err = _check_all_patch_conflicts(app_manifest, manifest_path, app_path, ws_dir, ws_manifest)
     if patch_err is not None:
         return patch_err
-    if ws_manifest is not None and ws_dir is not None and ws_dir != app_path:
-        ws_patch_err = _check_patch_conflict(ws_manifest, ws_dir / "Cargo.toml")
-        if ws_patch_err is not None:
-            return ws_patch_err
 
     lock_path, lock_gpui = _find_lock_gpui(app_path, ws_dir)
     dep = _resolve_dep(app_manifest, ws_manifest, "gpui")
 
     if dep is None and lock_gpui is None:
-        if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest):
-            print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
-            return 0
-        return _fail_check(
-            f"no gpui dependency found in {manifest_path}"
-            + (f" or {lock_path}" if lock_path.is_file() else ""),
-            f'Add `gpui = "{VERSION}"` to [dependencies] in {manifest_path}.',
-        )
+        return _handle_missing_gpui(app_path, app_manifest, ws_manifest, manifest_path, lock_path)
 
     manifest_err = _check_manifest_gpui(dep, manifest_path)
     if manifest_err is not None:
         return manifest_err
 
-    if lock_gpui is not None:
-        lock_err = _check_lock_gpui(lock_gpui, lock_path, manifest_path)
-        if lock_err is not None:
-            return lock_err
+    lock_err = _check_lock_gpui(lock_gpui, lock_path, manifest_path)
+    if lock_err is not None:
+        return lock_err
 
     print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
     return 0

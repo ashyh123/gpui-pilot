@@ -14,7 +14,7 @@
 | **BUG-04** | `Low` | `prepare-gpui.py --check` | **Fixed** | 未识别已有 `[patch.crates-io] gpui` 与重命名包 `gpui-pre` 冲突 | 已在 `check_app()` 补充冲突诊断并支持 `gpui-kit 1.0.0` 传递依赖 |
 | **BUG-05** | `Low` | macOS 开发体验 | **Fixed** | Rust `1.100.0` 下 `rust-objcopy` SIGABRT 与 `CARGO_TARGET_DIR` 覆盖警告 | 已在 [贡献指南](../CONTRIBUTING.md) / [接入指南](embedding.md) 与 `scripts/demo.sh` 修复 |
 | **BUG-06** | `Tracking` | 生态兼容性 | **Tracking** | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 补充 vendored GPUI 打补丁说明，优先向上游推进最小钩子 |
-| **BUG-07** | `Medium` | Pilot 识别限制 | **Open** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 结合 `ReviewControl::handles_pointer` 与 AccessKit 语义区分可点与真禁用 |
+| **BUG-07** | `Medium` | Pilot 识别限制 | **Fixed** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 新增 `Window::ui_review_handles_pointer` 并在 `src/engine.rs` 结合指针监听与 AccessKit 语义判定 `clickable` / `disabled` |
 
 ---
 
@@ -54,10 +54,10 @@
 
 ---
 
-### BUG-07（`Medium` | Pilot 识别限制 — Open）
+### BUG-07（`Medium` | Pilot 识别限制 — Fixed）
 
 - **现象**：在 `vicanso/zedis` 中，通过 `gpui-kit` `.dropdown_menu(...)`（底层使用 `mouse_down` 触发弹层而无 `.on_click(...)`）构建的 `Button#settings` 在 `snapshot` 中被误报为 `[disabled]`（`clickable: false, disabled: true`），而 `cmd-,` 可正常打开 `"设置"` 窗口。
-- **修复方向**：在 `src/engine.rs` 判定 `disabled` 时结合 `ReviewControl::handles_pointer`（补丁已采集 `click_listeners` / `mouse_down_listeners` / `drag_listener`），避免将仅响应 `mouse_down` 的交互控件误判为禁用。
+- **修复**：在 `patches/gpui-0.3.0.patch`（`src/window.rs`）新增 `Window::ui_review_handles_pointer` 检查控件自身或其外层触发器 hitbox 是否处理指针事件；并在 `src/engine.rs`（`control`）将 `clickable` 判定扩展为 `(n.supports_action(Action::Click) || handles_pointer) && !n.is_disabled()`，同时将 `Button`/`MenuItem` 的 `disabled` 判定改为 `n.is_disabled() || (... && !clickable)`。
 
 ---
 
