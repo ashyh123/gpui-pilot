@@ -3,3 +3,5 @@
 *.swp
 *.tmp
 /examples/demo-app/target/
+__pycache__/
+*.pyc
