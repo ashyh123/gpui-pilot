@@ -413,9 +413,6 @@ impl Session {
         if target.is_null() && matches!(op, "press" | "resize") {
             target = json!({ "role": "Window" });
         }
-        if target.is_null() && op == "type" {
-            target = json!({ "role": "TextInput", "focused": true });
-        }
         if !has_ref(&target) {
             self.settle()?;
         }
@@ -426,7 +423,31 @@ impl Session {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let found = find(nodes, &target)?;
+        let found: Vec<Value> = if target.is_null() && op == "type" {
+            let focused_typeable: Vec<Value> = nodes
+                .iter()
+                .filter(|n| {
+                    n.get("focused").and_then(Value::as_bool) == Some(true)
+                        && n.get("role")
+                            .and_then(Value::as_str)
+                            .is_some_and(crate::protocol::is_typeable_role)
+                })
+                .cloned()
+                .collect();
+            if focused_typeable.is_empty()
+                && nodes.iter().any(|n| {
+                    n.get("focused").and_then(Value::as_bool) == Some(true)
+                        && n.get("role").and_then(Value::as_str) == Some("PasswordInput")
+                })
+            {
+                return Err(PilotError::bad_request(
+                    "PasswordInput text entry is blocked until secret redaction is enabled",
+                ));
+            }
+            focused_typeable
+        } else {
+            find(nodes, &target)?
+        };
         if found.len() != 1 {
             return Err(PilotError::bad_request(format!(
                 "Expected one visible target, found {}",
@@ -434,6 +455,11 @@ impl Session {
             )));
         }
         let matched = &found[0];
+        if op == "type" && matched.get("role").and_then(Value::as_str) == Some("PasswordInput") {
+            return Err(PilotError::bad_request(
+                "PasswordInput text entry is blocked until secret redaction is enabled",
+            ));
+        }
         let matched_ref = matched.get("ref").and_then(Value::as_str).unwrap_or("");
         let index = nodes
             .iter()

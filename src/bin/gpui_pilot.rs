@@ -1216,6 +1216,7 @@ fn is_interactive_control(node: &Value) -> bool {
         role,
         "Button"
             | "TextInput"
+            | "MultilineTextInput"
             | "PasswordInput"
             | "SearchInput"
             | "CheckBox"

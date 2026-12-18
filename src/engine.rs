@@ -184,7 +184,13 @@ pub fn act(
             w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
         }
         Operation::Type { text } => {
-            if node["role"] != "TextInput"
+            let role = node["role"].as_str().unwrap_or("");
+            if role == "PasswordInput" {
+                return Err(PilotError::bad_request(
+                    "PasswordInput text entry is blocked until secret redaction is enabled",
+                ));
+            }
+            if !crate::protocol::is_typeable_role(role)
                 || node["focused"] != true
                 || text.is_empty()
                 || text.len() > 8192

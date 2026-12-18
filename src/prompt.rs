@@ -45,6 +45,10 @@ pub struct PilotPromptView {
     focus: FocusHandle,
 }
 
+fn allow_enter_confirm(level: PromptLevel, action_count: usize) -> bool {
+    !matches!(level, PromptLevel::Warning | PromptLevel::Critical) && action_count > 0
+}
+
 impl PilotPromptView {
     fn cancel_index(&self) -> Option<usize> {
         if let Some(ix) = self.actions.iter().position(PromptButton::is_cancel) {
@@ -146,7 +150,7 @@ impl Render for PilotPromptView {
                                     cx.stop_propagation();
                                 }
                             }
-                            "enter" if !this.actions.is_empty() => {
+                            "enter" if allow_enter_confirm(this.level, this.actions.len()) => {
                                 cx.emit(PromptResponse(0));
                                 cx.stop_propagation();
                             }
@@ -176,5 +180,23 @@ impl Render for PilotPromptView {
                             .children(buttons),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allow_enter_confirm;
+    use gpui::PromptLevel;
+
+    #[test]
+    fn enter_confirm_blocked_for_warning_and_critical_prompts() {
+        for action_count in [0, 1, 2] {
+            assert_eq!(
+                allow_enter_confirm(PromptLevel::Info, action_count),
+                action_count > 0
+            );
+            assert!(!allow_enter_confirm(PromptLevel::Warning, action_count));
+            assert!(!allow_enter_confirm(PromptLevel::Critical, action_count));
+        }
     }
 }

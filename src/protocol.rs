@@ -96,6 +96,12 @@ pub const ACTIONS: &[&str] = &[
     "hover", "click", "type", "press", "drag", "resize", "scroll",
 ];
 
+pub const TYPEABLE_ROLES: &[&str] = &["TextInput", "MultilineTextInput", "SearchInput"];
+
+pub fn is_typeable_role(role: &str) -> bool {
+    TYPEABLE_ROLES.contains(&role)
+}
+
 pub const WAIT_STATES: &[&str] = &["visible", "hidden", "focused", "enabled", "disabled", "hit"];
 
 pub const FILTERS: &[&str] = &[
