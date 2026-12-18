@@ -117,7 +117,8 @@ def prepare(archive, cache):
                 raise SystemExit("GPUI download did not match the pinned crates.io checksum")
         tree = stage / "sdk/gpui"
         tree.mkdir(parents=True)
-        with archive.open("rb") as archive_fh:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(str(archive), flags), "rb") as archive_fh:
             subprocess.run(["tar", "-xz", "--strip-components", "1"],
                            cwd=tree, stdin=archive_fh, check=True)
         # Run git outside the enclosing checkout so a patch cannot silently skip src/.

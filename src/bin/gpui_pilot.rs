@@ -1327,10 +1327,15 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    print_subcommand_result(cfg, &val);
+    ExitCode::SUCCESS
+}
+
+fn print_subcommand_result(cfg: &Config, val: &Value) {
     match cfg.subcommand {
-        Subcommand::Windows => println!("{}", format_windows_table(&val)),
+        Subcommand::Windows => println!("{}", format_windows_table(val)),
         Subcommand::Snapshot => {
-            println!("{}", format_snapshot_tree(&val));
+            println!("{}", format_snapshot_tree(val));
             if let Some(nodes) = val.get("nodes").and_then(Value::as_array) {
                 let unstable = find_unstable_id_controls(nodes);
                 if !unstable.is_empty() {
@@ -1359,14 +1364,14 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
                 full_path.display()
             );
         }
-        Subcommand::Find => print_matches(&val),
+        Subcommand::Find => print_matches(val),
         Subcommand::Click
         | Subcommand::Hover
         | Subcommand::Drag
         | Subcommand::Scroll
         | Subcommand::Type
         | Subcommand::Press
-        | Subcommand::Resize => print_action_summary(cfg.subcommand.as_str(), &val),
+        | Subcommand::Resize => print_action_summary(cfg.subcommand.as_str(), val),
         Subcommand::WaitFor => {
             let count = val
                 .get("matches")
@@ -1376,7 +1381,6 @@ fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
         }
         Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
     }
-    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
