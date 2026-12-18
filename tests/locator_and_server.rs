@@ -231,6 +231,17 @@ fn wait_state_and_expectation_builders() {
         assert_eq!(expected.as_str(), s);
     }
     assert!(WaitState::from_str("bogus").is_err());
+    for alias in ["gone", "detached", "invisible"] {
+        let err = WaitState::from_str(alias).unwrap_err();
+        assert!(
+            err.message.contains("did you mean 'hidden'?")
+                && err
+                    .message
+                    .contains("visible, hidden, focused, enabled, disabled, or hit"),
+            "unexpected WaitState::from_str({alias}) error: {}",
+            err.message
+        );
+    }
 
     let args = Expectation::new()
         .layer("primary")
@@ -266,6 +277,11 @@ fn typed_session_methods_work_against_unix_rpc_server() {
 
     let client = SocketClient::connect(&sock, "pilot").expect("connect");
     let mut session = Session::new(client, out_dir).expect("session");
+
+    let act_before_obs = session.click_locator(&Locator::id("inc")).unwrap_err();
+    assert!(act_before_obs.message.contains(
+        "Observe before acting (start with {\"op\":\"snapshot\"} before sending actions)"
+    ));
 
     let snap = session.snapshot().expect("snapshot");
     assert_eq!(snap["ready"], true);

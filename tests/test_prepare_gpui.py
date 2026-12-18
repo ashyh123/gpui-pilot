@@ -16,7 +16,8 @@ VERIFY_CMD = 'cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui'
 
 def _load_prepare_module():
     spec = importlib.util.spec_from_file_location("prepare_gpui", SCRIPT)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -190,6 +191,92 @@ class PrepareGpuiCheckTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("missing cargo.toml", res.stderr.lower())
             self.assertIn(VERIFY_CMD, res.stderr)
+
+    def test_check_rejects_existing_patch_crates_io_gpui_in_app(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = "0.3.0"\n\n'
+                '[patch.crates-io]\ngpui = { path = "vendor/gpui" }\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("[patch.crates-io]", res.stderr)
+            self.assertIn("gpui-0.3.0.patch", res.stderr)
+            self.assertIn(VERIFY_CMD, res.stderr)
+
+    def test_check_rejects_existing_patch_crates_io_gpui_in_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp)
+            (ws_dir / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["app"]\n\n'
+                '[patch.crates-io]\ngpui = { path = "vendor/gpui" }\n'
+            )
+            app_dir = ws_dir / "app"
+            app_dir.mkdir()
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = "0.3.0"\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("[patch.crates-io]", res.stderr)
+            self.assertIn("gpui-0.3.0.patch", res.stderr)
+            self.assertIn(VERIFY_CMD, res.stderr)
+
+    def test_check_rejects_renamed_gpui_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = { package = "gpui-pre", version = "0.3.0" }\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("gpui-pre", res.stderr)
+            self.assertIn("[patch.crates-io] gpui", res.stderr)
+            self.assertIn(VERIFY_CMD, res.stderr)
+
+    def test_check_accepts_transitive_gpui_kit_without_lockfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-kit = "1.0.0"\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("ok:", res.stdout)
+
+    def test_check_accepts_transitive_gpui_kit_with_crates_io_lockfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-kit = "=1.0.0"\n'
+            )
+            (app_dir / "Cargo.lock").write_text(
+                'version = 3\n\n'
+                '[[package]]\n'
+                'name = "gpui"\n'
+                'version = "0.3.0"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("ok:", res.stdout)
+
+    def test_check_rejects_gpui_kit_gpui_fast_only_without_lockfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast"] }\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("no gpui dependency", res.stderr.lower())
 
 
 if __name__ == "__main__":

@@ -264,9 +264,16 @@ impl FromStr for WaitState {
             "enabled" => Ok(Self::Enabled),
             "disabled" => Ok(Self::Disabled),
             "hit" => Ok(Self::Hit),
-            other => Err(PilotError::bad_request(format!(
-                "Unknown wait state: {other} (expected visible, hidden, focused, enabled, disabled, or hit)"
-            ))),
+            other => {
+                let suggestion = if matches!(other, "gone" | "detached" | "invisible") {
+                    "; did you mean 'hidden'?"
+                } else {
+                    ""
+                };
+                Err(PilotError::bad_request(format!(
+                    "Unknown wait state: {other} (expected visible, hidden, focused, enabled, disabled, or hit){suggestion}"
+                )))
+            }
         }
     }
 }

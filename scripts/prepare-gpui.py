@@ -161,18 +161,18 @@ def _find_enclosing_workspace(app_dir: Path, app_manifest: dict) -> tuple[Path |
     return None, None
 
 
-def _extract_gpui_dep(manifest: dict):
+def _extract_dep(manifest: dict, name: str):
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
         deps = manifest.get(section)
-        if isinstance(deps, dict) and "gpui" in deps:
-            return deps["gpui"]
+        if isinstance(deps, dict) and name in deps:
+            return deps[name]
     targets = manifest.get("target")
     if isinstance(targets, dict):
         for target_cfg in targets.values():
             if isinstance(target_cfg, dict):
                 deps = target_cfg.get("dependencies")
-                if isinstance(deps, dict) and "gpui" in deps:
-                    return deps["gpui"]
+                if isinstance(deps, dict) and name in deps:
+                    return deps[name]
     return None
 
 
@@ -200,16 +200,57 @@ def _find_lock_gpui(app_path: Path, ws_dir: Path | None) -> tuple[Path, dict | N
     return lock_path, None
 
 
-def _resolve_gpui_dep(app_manifest: dict, ws_manifest: dict | None):
-    dep = _extract_gpui_dep(app_manifest)
+def _resolve_dep(app_manifest: dict, ws_manifest: dict | None, name: str):
+    dep = _extract_dep(app_manifest, name)
     if isinstance(dep, dict) and dep.get("workspace") is True:
         ws_deps = (ws_manifest or app_manifest).get("workspace", {}).get("dependencies", {})
-        return ws_deps.get("gpui") if isinstance(ws_deps, dict) else None
+        return ws_deps.get(name) if isinstance(ws_deps, dict) else None
     return dep
+
+
+def _check_patch_conflict(manifest: dict, manifest_path: Path) -> int | None:
+    patch = manifest.get("patch")
+    if not isinstance(patch, dict):
+        return None
+    crates_io = patch.get("crates-io")
+    if isinstance(crates_io, dict) and "gpui" in crates_io:
+        return _fail_check(
+            f"existing [patch.crates-io] gpui override in {manifest_path} conflicts with pilot.toml",
+            f"Remove [patch.crates-io] gpui from {manifest_path}, "
+            f"or apply {PATCH} directly to the vendored GPUI tree.",
+        )
+    return None
+
+
+def _has_compatible_gpui_kit(app_manifest: dict, ws_manifest: dict | None) -> bool:
+    dep = _resolve_dep(app_manifest, ws_manifest, "gpui-kit")
+    if isinstance(dep, str):
+        return dep.strip() in {"1.0.0", "=1.0.0"}
+    if isinstance(dep, dict):
+        if "git" in dep or "path" in dep:
+            return False
+        features = dep.get("features")
+        if (
+            dep.get("default-features") is False
+            and isinstance(features, list)
+            and "gpui-fast" in features
+        ):
+            return False
+        version_req = dep.get("version")
+        return isinstance(version_req, str) and version_req.strip() in {"1.0.0", "=1.0.0"}
+    return False
 
 
 def _check_manifest_gpui(dep, manifest_path: Path) -> int | None:
     if isinstance(dep, dict):
+        pkg_name = dep.get("package")
+        if isinstance(pkg_name, str) and pkg_name != "gpui":
+            return _fail_check(
+                f"gpui in {manifest_path} is renamed to package `{pkg_name}`; "
+                f"[patch.crates-io] gpui does not patch `{pkg_name}`",
+                f'Switch to crates.io `gpui = "{VERSION}"` (without `package = "{pkg_name}"`) '
+                f"in {manifest_path}, or patch the `{pkg_name}` source directly with {PATCH}.",
+            )
         if "git" in dep or "path" in dep:
             source_kind = "git" if "git" in dep else "path"
             source_val = dep[source_kind]
@@ -271,10 +312,22 @@ def check_app(app_dir: str | os.PathLike[str]) -> int:
 
     app_manifest = _load_toml(manifest_path)
     ws_dir, ws_manifest = _find_enclosing_workspace(app_path, app_manifest)
+
+    patch_err = _check_patch_conflict(app_manifest, manifest_path)
+    if patch_err is not None:
+        return patch_err
+    if ws_manifest is not None and ws_dir is not None and ws_dir != app_path:
+        ws_patch_err = _check_patch_conflict(ws_manifest, ws_dir / "Cargo.toml")
+        if ws_patch_err is not None:
+            return ws_patch_err
+
     lock_path, lock_gpui = _find_lock_gpui(app_path, ws_dir)
-    dep = _resolve_gpui_dep(app_manifest, ws_manifest)
+    dep = _resolve_dep(app_manifest, ws_manifest, "gpui")
 
     if dep is None and lock_gpui is None:
+        if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest):
+            print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
+            return 0
         return _fail_check(
             f"no gpui dependency found in {manifest_path}"
             + (f" or {lock_path}" if lock_path.is_file() else ""),

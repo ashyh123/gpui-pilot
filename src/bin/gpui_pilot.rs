@@ -5,7 +5,7 @@ use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
 use gpui_pilot::protocol::PilotError;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::os::unix::fs::FileTypeExt;
@@ -825,19 +825,7 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
 
-    let unstable = if window_count > 0 {
-        client
-            .call_ui(json!({ "op": "observe", "capture": false, "settled": false }))
-            .ok()
-            .and_then(|obs| {
-                obs.get("nodes")
-                    .and_then(Value::as_array)
-                    .map(|nodes| find_unstable_id_controls(nodes))
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let (unstable, duplicates) = collect_doctor_id_diagnostics(&mut client, window_count);
 
     if cfg.json_output {
         let mut out = json!({
@@ -848,44 +836,103 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
             "window_count": window_count,
             "windows": windows_res.get("windows").cloned().unwrap_or_else(|| json!([])),
         });
-        if !unstable.is_empty() {
-            let preview = format_unstable_preview(&unstable, 3);
-            out["warnings"] = json!([format!(
-                "{} interactive control(s) lack a stable ID ({preview}); \
-                 add .id(\"my-control\").role(Role::Button).aria_label(\"...\")",
-                unstable.len()
-            )]);
+        let warnings = build_doctor_warnings(&unstable, &duplicates);
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
         }
         emit_json(&out);
     } else {
-        let protocol = hello
-            .get("protocol")
-            .and_then(Value::as_u64)
-            .map_or_else(|| "unknown".to_owned(), |v| v.to_string());
-        let server_name = hello
-            .get("server")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let server_ver = hello.get("version").and_then(Value::as_str).unwrap_or("");
-        println!("ok: connected to {}", socket.display());
-        println!("protocol: {protocol}");
-        if server_ver.is_empty() {
-            println!("server: {server_name}");
-        } else {
-            println!("server: {server_name} {server_ver}");
-        }
-        println!("method: {}", cfg.method);
-        println!("windows: {window_count}");
-        if !unstable.is_empty() {
-            let preview = format_unstable_preview(&unstable, 3);
-            println!(
-                "warning: {} interactive control(s) lack a stable ID ({preview})",
-                unstable.len()
-            );
-            println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
-        }
+        print_doctor_text(cfg, socket, &hello, window_count, &unstable, &duplicates);
     }
     ExitCode::SUCCESS
+}
+
+fn collect_doctor_id_diagnostics(
+    client: &mut SocketClient,
+    window_count: usize,
+) -> (Vec<UnstableControl>, Vec<(String, usize)>) {
+    if window_count == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let obs = match client.call_ui(json!({ "op": "observe", "capture": false, "settled": false })) {
+        Ok(v) => v,
+        Err(_) => return (Vec::new(), Vec::new()),
+    };
+    let Some(nodes) = obs.get("nodes").and_then(Value::as_array) else {
+        return (Vec::new(), Vec::new());
+    };
+    (
+        find_unstable_id_controls(nodes),
+        find_duplicate_interactive_ids(nodes),
+    )
+}
+
+fn build_doctor_warnings(
+    unstable: &[UnstableControl],
+    duplicates: &[(String, usize)],
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !unstable.is_empty() {
+        let preview = format_unstable_preview(unstable, 3);
+        warnings.push(format!(
+            "{} interactive control(s) lack a stable ID ({preview}); \
+             add .id(\"my-control\").role(Role::Button).aria_label(\"...\")",
+            unstable.len()
+        ));
+    }
+    if !duplicates.is_empty() {
+        let preview = format_duplicate_preview(duplicates, 3);
+        warnings.push(format!(
+            "{} duplicate interactive ID(s) ({preview}); \
+             give each interactive control a unique .id(\"...\")",
+            duplicates.len()
+        ));
+    }
+    warnings
+}
+
+fn print_doctor_text(
+    cfg: &Config,
+    socket: &Path,
+    hello: &Value,
+    window_count: usize,
+    unstable: &[UnstableControl],
+    duplicates: &[(String, usize)],
+) {
+    let protocol = hello
+        .get("protocol")
+        .and_then(Value::as_u64)
+        .map_or_else(|| "unknown".to_owned(), |v| v.to_string());
+    let server_name = hello
+        .get("server")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let server_ver = hello.get("version").and_then(Value::as_str).unwrap_or("");
+    println!("ok: connected to {}", socket.display());
+    println!("protocol: {protocol}");
+    if server_ver.is_empty() {
+        println!("server: {server_name}");
+    } else {
+        println!("server: {server_name} {server_ver}");
+    }
+    println!("method: {}", cfg.method);
+    println!("windows: {window_count}");
+    if !unstable.is_empty() {
+        let preview = format_unstable_preview(unstable, 3);
+        println!(
+            "warning: {} interactive control(s) lack a stable ID ({preview})",
+            unstable.len()
+        );
+        println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
+    }
+    if !duplicates.is_empty() {
+        let preview = format_duplicate_preview(duplicates, 3);
+        println!(
+            "warning: {} duplicate interactive ID(s) ({preview})",
+            duplicates.len()
+        );
+        println!("hint: give each interactive control a unique .id(\"...\")");
+    }
 }
 
 fn format_windows_table(res: &Value) -> String {
@@ -1104,34 +1151,55 @@ impl UnstableControl {
     }
 }
 
+fn is_interactive_control(node: &Value) -> bool {
+    let role = node.get("role").and_then(Value::as_str).unwrap_or("");
+    if role == "Window" {
+        return false;
+    }
+    let clickable = node.get("clickable").and_then(Value::as_bool) == Some(true);
+    let interactive_role = matches!(
+        role,
+        "Button"
+            | "TextInput"
+            | "PasswordInput"
+            | "SearchInput"
+            | "CheckBox"
+            | "RadioButton"
+            | "Switch"
+            | "Slider"
+            | "MenuItem"
+            | "Tab"
+            | "Link"
+            | "ComboBox"
+    );
+    clickable || interactive_role
+}
+
+fn is_source_location_id(id: &str) -> bool {
+    let mut rest = id;
+    while let Some(idx) = rest.find(".rs:") {
+        let after = &rest[idx + 4..];
+        if after.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+fn is_unstable_id(id: &str) -> bool {
+    id.is_empty() || id.chars().all(|c| c.is_ascii_digit()) || is_source_location_id(id)
+}
+
 fn find_unstable_id_controls(nodes: &[Value]) -> Vec<UnstableControl> {
     let mut out = Vec::new();
     for node in nodes {
-        let role = node.get("role").and_then(Value::as_str).unwrap_or("");
-        if role == "Window" {
-            continue;
-        }
-        let clickable = node.get("clickable").and_then(Value::as_bool) == Some(true);
-        let interactive_role = matches!(
-            role,
-            "Button"
-                | "TextInput"
-                | "PasswordInput"
-                | "SearchInput"
-                | "CheckBox"
-                | "RadioButton"
-                | "Switch"
-                | "Slider"
-                | "MenuItem"
-                | "Tab"
-                | "Link"
-                | "ComboBox"
-        );
-        if !clickable && !interactive_role {
+        if !is_interactive_control(node) {
             continue;
         }
         let id = node.get("id").and_then(Value::as_str).unwrap_or("");
-        if id.is_empty() || id.chars().all(|c| c.is_ascii_digit()) {
+        if is_unstable_id(id) {
+            let role = node.get("role").and_then(Value::as_str).unwrap_or("");
             let name = node
                 .get("name")
                 .and_then(Value::as_str)
@@ -1157,6 +1225,24 @@ fn find_unstable_id_controls(nodes: &[Value]) -> Vec<UnstableControl> {
     out
 }
 
+fn find_duplicate_interactive_ids(nodes: &[Value]) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for node in nodes {
+        if !is_interactive_control(node) {
+            continue;
+        }
+        let id = node.get("id").and_then(Value::as_str).unwrap_or("");
+        if !is_unstable_id(id) {
+            *counts.entry(id).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .map(|(id, count)| (id.to_owned(), count))
+        .collect()
+}
+
 fn format_unstable_preview(controls: &[UnstableControl], limit: usize) -> String {
     let shown: Vec<String> = controls
         .iter()
@@ -1165,6 +1251,19 @@ fn format_unstable_preview(controls: &[UnstableControl], limit: usize) -> String
         .collect();
     if controls.len() > limit {
         format!("{}, +{} more", shown.join(", "), controls.len() - limit)
+    } else {
+        shown.join(", ")
+    }
+}
+
+fn format_duplicate_preview(duplicates: &[(String, usize)], limit: usize) -> String {
+    let shown: Vec<String> = duplicates
+        .iter()
+        .take(limit)
+        .map(|(id, count)| format!("#{id} ({count}x)"))
+        .collect();
+    if duplicates.len() > limit {
+        format!("{}, +{} more", shown.join(", "), duplicates.len() - limit)
     } else {
         shown.join(", ")
     }
@@ -1337,15 +1436,7 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
         Subcommand::Snapshot => {
             println!("{}", format_snapshot_tree(val));
             if let Some(nodes) = val.get("nodes").and_then(Value::as_array) {
-                let unstable = find_unstable_id_controls(nodes);
-                if !unstable.is_empty() {
-                    let preview = format_unstable_preview(&unstable, 3);
-                    eprintln!(
-                        "hint: {} interactive control(s) lack a stable ID ({preview}); \
-                         add .id(\"...\") so selectors stay reliable",
-                        unstable.len()
-                    );
-                }
+                print_snapshot_id_hints(nodes);
             }
         }
         Subcommand::Screenshot => {
@@ -1380,6 +1471,27 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
             println!("ok: state '{}' matched {count} node(s)", cfg.state);
         }
         Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
+    }
+}
+
+fn print_snapshot_id_hints(nodes: &[Value]) {
+    let unstable = find_unstable_id_controls(nodes);
+    if !unstable.is_empty() {
+        let preview = format_unstable_preview(&unstable, 3);
+        eprintln!(
+            "hint: {} interactive control(s) lack a stable ID ({preview}); \
+             add .id(\"...\") so selectors stay reliable",
+            unstable.len()
+        );
+    }
+    let duplicates = find_duplicate_interactive_ids(nodes);
+    if !duplicates.is_empty() {
+        let preview = format_duplicate_preview(&duplicates, 3);
+        eprintln!(
+            "hint: {} duplicate interactive ID(s) ({preview}); \
+             give each interactive control a unique .id(\"...\")",
+            duplicates.len()
+        );
     }
 }
 

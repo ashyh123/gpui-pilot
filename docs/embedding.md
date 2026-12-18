@@ -29,18 +29,18 @@ gpui-pilot = { path = "../gpui-pilot", optional = true, features = ["gpui"] }
 Add a field to the root view or app state that lives for the whole session. The returned handle owns the listener. Dropping a temporary handle stops it immediately.
 
 ```rust
-#[cfg(all(target_os = "macos", debug_assertions, feature = "pilot"))]
+#[cfg(all(target_os = "macos", feature = "pilot"))]
 _pilot: Option<gpui_pilot::PilotServerHandle>,
 ```
 
 Inside its initializer, where `cx` is a GPUI app or view context, start the server from the environment:
 
 ```rust
-#[cfg(all(target_os = "macos", debug_assertions, feature = "pilot"))]
+#[cfg(all(target_os = "macos", feature = "pilot"))]
 _pilot: gpui_pilot::PilotServer::start_from_env(cx).expect("start GPUI Pilot"),
 ```
 
-`PilotServer::start_from_env(cx)` reads `GPUI_PILOT_SOCKET` and `GPUI_PILOT_BACKGROUND` (returning `Ok(None)` when `GPUI_PILOT_SOCKET` is unset or empty), and unconditionally returns `Ok(None)` in release builds (`#[cfg(not(debug_assertions))]`) without binding any socket. Release builds should omit `--features pilot` and the `--config "$PILOT_CONFIG"` Cargo patch altogether (`cargo build --release`).
+`PilotServer::start_from_env(cx)` reads `GPUI_PILOT_SOCKET` and `GPUI_PILOT_BACKGROUND` (returning `Ok(None)` when `GPUI_PILOT_SOCKET` is unset or empty), and already returns `Ok(None)` under `#[cfg(not(debug_assertions))]` without binding any socket—so `cargo build --release --features pilot` compiles with zero `unused_dependencies` warnings while leaving the socket closed. Ordinary release builds should still omit `--features pilot` and `--config "$PILOT_CONFIG"` (`cargo build --release`).
 
 Start one server per application. For multiple windows, keep the handle in shared app state. The example [demo app](../examples/demo-app/src/main.rs) keeps one handle on its primary view and opens an inspector as a second window. It explicitly retains GPUI 0.3's asynchronous window creation task using `detach_and_log_err`.
 
@@ -60,6 +60,7 @@ Use Rust 1.100.0 or newer. When the app already pins a different GPUI version, a
 
 - **Unused Cargo patch**: Run `python3 ../gpui-pilot/scripts/prepare-gpui.py --check` (or `cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui`) to verify the patched GPUI crate is wired into your dependency graph.
 - **Missing or unstable control IDs**: Add `.id("...")` (alongside `.role(...)` / `.aria_label(...)`) on interactive elements so `snapshot` and `click` targets stay stable across renders.
+- **macOS Rust 1.100.0 `rust-objcopy` / `libLLVM.dylib` warning**: Set `CARGO_PROFILE_DEV_STRIP=none` (or `CARGO_PROFILE_RELEASE_STRIP=none` for release builds) if Cargo emits a `rust-objcopy` `libLLVM.dylib` warning during build or test stripping.
 
 In another terminal set `GPUI_PILOT_SOCKET` to the path printed above, then run `gpui-pilot doctor` and `gpui-pilot snapshot`. Use `gpui-pilot --follow --out ./run-01` on its own connection. A separate CLI or MCP client can drive the same app while the subscription is active.
 

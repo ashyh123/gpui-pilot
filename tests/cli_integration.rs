@@ -654,3 +654,120 @@ fn cli_unstable_id_diagnostics_in_doctor_snapshot_and_find() {
         "expected click not-found hint, got:\n{click_err}"
     );
 }
+
+#[test]
+fn cli_source_location_and_duplicate_id_diagnostics() {
+    let dir = TempDir::new("gp-dup-id");
+    let sock = dir.path().join("diag.sock");
+    let out_dir = dir.path().join("out");
+
+    let nodes = json!([
+        {
+            "key": "win",
+            "id": "window-root",
+            "role": "Window",
+            "name": "Main",
+            "bounds": [0, 0, 800, 600],
+            "token": "t-win",
+            "children": ["btn_src", "input_a", "input_b"]
+        },
+        {
+            "key": "btn_src",
+            "id": "src/views/sidebar.rs:495:29",
+            "role": "Button",
+            "name": "Toggle Sidebar",
+            "bounds": [10, 10, 100, 30],
+            "clickable": true,
+            "hit": true,
+            "token": "t-src",
+            "children": []
+        },
+        {
+            "key": "input_a",
+            "id": "input-state",
+            "role": "TextInput",
+            "name": "First",
+            "bounds": [10, 50, 120, 30],
+            "clickable": true,
+            "hit": true,
+            "token": "t-a",
+            "children": []
+        },
+        {
+            "key": "input_b",
+            "id": "input-state",
+            "role": "TextInput",
+            "name": "Second",
+            "bounds": [10, 90, 120, 30],
+            "clickable": true,
+            "hit": true,
+            "token": "t-b",
+            "children": []
+        }
+    ]);
+    let _server = spawn_mock_host_with_nodes(sock.clone(), nodes);
+
+    let sock_s = sock.to_str().unwrap();
+    let out_s = out_dir.to_str().unwrap();
+
+    // doctor (text) warns on both source-location ID and duplicate interactive ID
+    let doc = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(doc.status.success(), "stderr: {}", stderr_str(&doc));
+    let doc_out = stdout_str(&doc);
+    assert!(
+        doc_out.contains("warning: 1 interactive control(s) lack a stable ID")
+            && doc_out.contains("src/views/sidebar.rs:495:29"),
+        "expected source-location ID warning in doctor, got:\n{doc_out}"
+    );
+    assert!(
+        doc_out.contains("warning: 1 duplicate interactive ID(s) (#input-state (2x))"),
+        "expected duplicate ID warning in doctor, got:\n{doc_out}"
+    );
+
+    // doctor (--json) includes both warnings
+    let doc_json = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(doc_json.status.success());
+    let parsed: Value = serde_json::from_str(&stdout_str(&doc_json)).unwrap();
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {parsed}");
+    assert!(warnings[0]
+        .as_str()
+        .is_some_and(|w| w.contains("src/views/sidebar.rs:495:29")));
+    assert!(warnings[1]
+        .as_str()
+        .is_some_and(|w| w.contains("#input-state (2x)")));
+
+    // snapshot (text) emits hints for both to stderr
+    let snap = run_cli(&["snapshot", "--socket", sock_s, "--out", out_s]);
+    assert!(snap.status.success());
+    let snap_stderr = stderr_str(&snap);
+    assert!(
+        snap_stderr.contains("hint: 1 interactive control(s) lack a stable ID")
+            && snap_stderr.contains("src/views/sidebar.rs:495:29"),
+        "expected source-location hint on snapshot stderr, got:\n{snap_stderr}"
+    );
+    assert!(
+        snap_stderr.contains("hint: 1 duplicate interactive ID(s) (#input-state (2x))"),
+        "expected duplicate ID hint on snapshot stderr, got:\n{snap_stderr}"
+    );
+
+    // wait-for --state gone suggests 'hidden'
+    let wait_gone = run_cli(&[
+        "wait-for",
+        "--socket",
+        sock_s,
+        "--out",
+        out_s,
+        "--id",
+        "input-state",
+        "--state",
+        "gone",
+    ]);
+    assert!(!wait_gone.status.success());
+    let wait_err = stderr_str(&wait_gone);
+    assert!(
+        wait_err.contains("did you mean 'hidden'?")
+            && wait_err.contains("visible, hidden, focused, enabled, disabled, or hit"),
+        "expected wait-for suggestion, got:\n{wait_err}"
+    );
+}

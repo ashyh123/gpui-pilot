@@ -405,7 +405,9 @@ impl Session {
         }
         let expectation = args.remove("expect").map(Expectation::parse).transpose()?;
         if self.frame.is_none() {
-            return Err(PilotError::bad_request("Observe before acting"));
+            return Err(PilotError::bad_request(
+                "Observe before acting (start with {\"op\":\"snapshot\"} before sending actions)",
+            ));
         }
         let mut target = args.remove("target").unwrap_or(Value::Null);
         if target.is_null() && matches!(op, "press" | "resize") {

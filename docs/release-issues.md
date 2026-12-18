@@ -8,12 +8,13 @@
 
 | 编号 | 级别 | 类别 | 摘要 | 修复方向 |
 | --- | --- | --- | --- | --- |
-| **BUG-01** | `Medium` | 接入体验 | 开启 `unused_dependencies` lint 时，`--release --features pilot` 触发告警 | 在 [接入指南](embedding.md) 说明正式构建不传 `--features pilot` 或调整示例写法 |
-| **BUG-02** | `Medium` | 选择器与诊断 | 重复交互 ID 与 `src/...:line:col` 源码位置 ID 尚无诊断告警 | 在 `doctor` / `snapshot` 中补充重复交互 ID 与源码位置 ID 告警 |
-| **BUG-03** | `Low` | CLI 易用性 | `wait-for --state` 非法枚举与 `--batch` 首行缺失 `snapshot` 提示不足 | 在报错中列出合法 `--state` 枚举值与 `--batch` 首行示例 |
-| **BUG-04** | `Low` | `prepare-gpui.py --check` | 未识别已有 `[patch.crates-io] gpui` 与重命名包 `gpui-pre` 冲突 | 在 `check_app()` 中补充两类冲突的明确诊断 |
-| **BUG-05** | `Low` | macOS 开发体验 | Rust `1.100.0` 下 `rust-objcopy` SIGABRT 与 `CARGO_TARGET_DIR` 覆盖警告 | 在 [贡献指南](../CONTRIBUTING.md) / [接入指南](embedding.md) 补充环境变量说明并加固 `scripts/demo.sh` |
-| **BUG-06** | `Tracking` | 生态兼容性 | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 补充 vendored GPUI 打补丁说明，优先向上游推进最小钩子 |
+| **BUG-01** | `Medium` | 接入体验 | **Fixed** | 开启 `unused_dependencies` lint 时，`--release --features pilot` 触发告警 | 已更新 [接入指南](embedding.md) 门控写法并说明 release 空转语义 |
+| **BUG-02** | `Medium` | 选择器与诊断 | **Fixed** | 重复交互 ID（如 `#input-state`）与源码位置 ID 尚无诊断告警 | 已在 `doctor` / `snapshot` 补充重复交互 ID 与 `.rs:line:col` 告警 |
+| **BUG-03** | `Low` | CLI 易用性 | **Fixed** | `wait-for --state` 非法枚举与 `--batch` 首行缺失 `snapshot` 提示不足 | 已在 `WaitState::from_str` 与 `Session::action` 补充明确修复提示 |
+| **BUG-04** | `Low` | `prepare-gpui.py --check` | **Fixed** | 未识别已有 `[patch.crates-io] gpui` 与重命名包 `gpui-pre` 冲突 | 已在 `check_app()` 补充冲突诊断并支持 `gpui-kit 1.0.0` 传递依赖 |
+| **BUG-05** | `Low` | macOS 开发体验 | **Fixed** | Rust `1.100.0` 下 `rust-objcopy` SIGABRT 与 `CARGO_TARGET_DIR` 覆盖警告 | 已在 [贡献指南](../CONTRIBUTING.md) / [接入指南](embedding.md) 与 `scripts/demo.sh` 修复 |
+| **BUG-06** | `Tracking` | 生态兼容性 | **Tracking** | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 补充 vendored GPUI 打补丁说明，优先向上游推进最小钩子 |
+| **BUG-07** | `Medium` | Pilot 识别限制 | **Open** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 结合 `ReviewControl::handles_pointer` 与 AccessKit 语义区分可点与真禁用 |
 
 ---
 
@@ -53,9 +54,28 @@
 
 ---
 
-## 实测依据：`vicanso/zedis`（`7a22557`）本地试用脱敏摘要
+### BUG-07（`Medium` | Pilot 识别限制 — Open）
 
-- **改动范围**：仅修改 2 个源文件（`Cargo.toml` + `src/root.rs`），共 `+8` 行。
-- **构建耗时**：冷构建 `1m 42s`。
-- **运行与验证**：后台模式完成 5 步 `--batch` 交互，生成 `344,694` 字节 PNG 截图；`timeline.jsonl` 记录 `41` 条事件（`0` 丢帧、`0` 截断、`0` 明文泄露）。
-- **暴露问题**：实测过程中复现/确认了 BUG-01（`unused_dependencies` 告警）与 BUG-02（`gpui-kit` 重复 `#input-state` 及源码位置 ID）。
+- **现象**：在 `vicanso/zedis` 中，通过 `gpui-kit` `.dropdown_menu(...)`（底层使用 `mouse_down` 触发弹层而无 `.on_click(...)`）构建的 `Button#settings` 在 `snapshot` 中被误报为 `[disabled]`（`clickable: false, disabled: true`），而 `cmd-,` 可正常打开 `"设置"` 窗口。
+- **修复方向**：在 `src/engine.rs` 判定 `disabled` 时结合 `ReviewControl::handles_pointer`（补丁已采集 `click_listeners` / `mouse_down_listeners` / `drag_listener`），避免将仅响应 `mouse_down` 的交互控件误判为禁用。
+
+---
+
+## 外部 GPUI 应用找 Bug 实测汇总（脱敏摘要）
+
+### 1. `vicanso/zedis`（`7a22557`，Redis 桌面客户端，`gpui 0.3.0` + `gpui-kit 1.0.0`）
+
+- **改动范围**：`Cargo.toml` + `src/root.rs` 共 `+8` 行；冷构建 `1m 42s`；2 次独立 clean-launch 复现。
+- **发现的问题**：
+  1. **应用缺陷 — 弹窗关闭焦点丢失**：通过 `Escape` 或点击 `Button#dialog-form-cancel` 关闭 `Dialog#dialog-0` 后，焦点变为空（`focused: []`），未回到触发按钮 `Button#servers-empty-add`。
+  2. **无障碍缺失 — 表单错误弹窗无可读文本**：空 `host` 提交时视觉上渲染 `• host: Required`，但 `Alert#dialog-form-alert` 的 `name` 为空且 `value` 为 `null`。
+  3. **Pilot 识别限制（BUG-07）**：`Button#settings` 因仅绑定 `.dropdown_menu(...)` 被误标为 `[disabled]`。
+  4. **无障碍与焦点**：侧边栏折叠后 ID 从 `sidebar-collapse-toggle` 切换为 `sidebar-rail-toggle` 且缺少 `[collapsed]` 状态；`Dialog#dialog-0` 内 `Tab` 轮转在 `Button#close` 后存在 1 个未暴露的焦点死停；多个输入框共用 `#input-state`、`Tab#0..5` 缺少稳定 ID。
+
+### 2. `markverse-app/markverse`（`gpui-kit = "=1.0.0"`，Markdown 编辑器）
+
+- **改动范围**：按 `docs/embedding.md` 接入 `PilotServer::start_from_env(cx)`；冷构建 `5m 53s`；2 次独立 clean-launch 复现（时间线 26 / 24 条 JSONL 事件）；`cmd-f` → `escape` 恢复焦点至 `MultilineTextInput#writer` 与单字符输入、`cmd-z` 撤销均正常。
+- **发现的问题**：
+  1. **重复交互 ID**：`cmd-f` 展开替换栏（`#toggle-replace`）后，查找与替换两个 `TextInput` 共用 `id: "input-state"`，导致 `type --id input-state` 失败（`Expected one visible target, found 2`）。
+  2. **窄窗口裁切与重叠（`420x320`）**：`Tab#activate-1` 被截断为 `"写作…"` 并与 `Button#new-tab` 紧贴、`Button#close-1` 消失，底部状态文本挤占 `#footer-shortcuts-btn`。
+  3. **设置面板无障碍缺口（`#appearance`）**：6 个分段标签共用 `Tab#0`/`Tab#1` 重复 ID（已触发 `snapshot` 警告），`settings-tab-0..6` 与 `ui-lang-select` 的无障碍名称为空。

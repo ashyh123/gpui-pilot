@@ -14,7 +14,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-For changes to the host, run both examples on an unlocked Mac with Rust 1.100.0 or newer.
+For changes to the host, run both examples on an unlocked Mac with Rust 1.100.0 or newer. If Rust 1.100.0 on macOS emits a `rust-objcopy` `libLLVM.dylib` warning during build or test stripping, set `CARGO_PROFILE_DEV_STRIP=none` (or `CARGO_PROFILE_RELEASE_STRIP=none` for release builds).
 
 ```sh
 ./scripts/demo.sh
