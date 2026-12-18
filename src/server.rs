@@ -48,6 +48,8 @@ pub type RpcResponder = Box<dyn FnOnce(Result<Value, PilotError>) + Send + 'stat
 /// Request handler for [`UnixRpcServer`].
 pub type RpcHandler = Arc<dyn Fn(Value, RpcResponder) + Send + Sync + 'static>;
 
+type ScopedRequest = (u64, Option<(Value, RpcResponder)>);
+
 fn ensure_private_parent(socket_path: &Path) -> Result<(), PilotError> {
     if let Some(parent) = socket_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -257,6 +259,17 @@ impl UnixRpcServer {
     where
         F: Fn(Value, RpcResponder) + Send + Sync + 'static,
     {
+        Self::bind_scoped(config, move |(_, request)| {
+            if let Some((params, respond)) = request {
+                handler(params, respond);
+            }
+        })
+    }
+
+    fn bind_scoped(
+        config: ServerConfig,
+        handler: impl Fn(ScopedRequest) + Send + Sync + 'static,
+    ) -> Result<Self, PilotError> {
         ensure_private_parent(&config.socket_path)?;
         clear_stale_socket(&config.socket_path)?;
 
@@ -274,7 +287,7 @@ impl UnixRpcServer {
         let shutdown_bg = Arc::clone(&shutdown);
         let config_arc = Arc::new(config);
         let socket_path = config_arc.socket_path.clone();
-        let handler_arc: RpcHandler = Arc::new(handler);
+        let handler_arc = Arc::new(handler);
 
         let accept_thread = thread::Builder::new()
             .name("gpui-pilot-accept".to_owned())
@@ -287,7 +300,21 @@ impl UnixRpcServer {
                             let sd = Arc::clone(&shutdown_bg);
                             let _ = thread::Builder::new()
                                 .name("gpui-pilot-conn".to_owned())
-                                .spawn(move || serve_connection(stream, cfg, h, sd));
+                                .spawn(move || {
+                                    use std::sync::atomic::AtomicU64;
+                                    static NEXT: AtomicU64 = AtomicU64::new(1);
+                                    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                                    let send = h.clone();
+                                    serve_connection(
+                                        stream,
+                                        cfg,
+                                        Arc::new(move |params, respond| {
+                                            send((id, Some((params, respond))));
+                                        }),
+                                        sd,
+                                    );
+                                    h((id, None));
+                                });
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(10));
@@ -350,7 +377,10 @@ mod gpui_server {
 
         pub fn stop(&mut self) {
             self.server.stop();
-            self._pump_task.take();
+            // Drain connection-close notifications, then exit when the senders drop.
+            if let Some(task) = self._pump_task.take() {
+                task.detach();
+            }
         }
     }
 
@@ -401,11 +431,9 @@ mod gpui_server {
             }
             let _ = self.background_mode;
 
-            let (tx, rx) = std::sync::mpsc::channel::<(Value, RpcResponder)>();
-            let server = UnixRpcServer::bind(self.config, move |params, respond| {
-                if tx.send((params, respond)).is_err() {
-                    // Receiver dropped; responder is dropped which unblocks caller with timeout/error.
-                }
+            let (tx, rx) = std::sync::mpsc::channel::<ScopedRequest>();
+            let server = UnixRpcServer::bind_scoped(self.config, move |message| {
+                let _ = tx.send(message);
             })?;
 
             let host = Arc::new(host);
@@ -413,11 +441,20 @@ mod gpui_server {
                 let mut disconnected = false;
                 loop {
                     match rx.try_recv() {
-                        Ok((params, respond)) => {
+                        Ok((connection, Some((params, respond)))) => {
                             let host_ref = Arc::clone(&host);
                             cx.update(|cx| {
-                                handle_request(host_ref.as_ref(), params, cx, respond);
+                                if params["op"] == "timeline" {
+                                    crate::timeline::request(
+                                        connection, host_ref, params, cx, respond,
+                                    );
+                                } else {
+                                    handle_request(host_ref.as_ref(), params, cx, respond);
+                                }
                             });
+                        }
+                        Ok((connection, None)) => {
+                            cx.update(|cx| crate::timeline::disconnect(connection, cx))
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {

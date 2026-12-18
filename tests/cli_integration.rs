@@ -177,6 +177,7 @@ fn cli_help_and_subcommand_help() {
         "press",
         "mcp",
         "shell",
+        "--follow",
     ] {
         assert!(text.contains(sub), "missing {sub} in --help:\n{text}");
     }
@@ -386,4 +387,23 @@ fn cli_mcp_initialize_and_tools_list() {
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "gpui-pilot");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 16);
+}
+
+#[test]
+fn cli_follow_rejects_batch_and_subcommands() {
+    let batch_out = run_cli(&["--follow", "--batch"]);
+    assert!(!batch_out.status.success());
+    let batch_err = stderr_str(&batch_out);
+    assert!(
+        batch_err.contains("--follow") && batch_err.contains("--batch"),
+        "expected clear --follow/--batch mutual-exclusion error, got:\n{batch_err}"
+    );
+
+    let sub_out = run_cli(&["--follow", "snapshot"]);
+    assert!(!sub_out.status.success());
+    let sub_err = stderr_str(&sub_out);
+    assert!(
+        sub_err.contains("--follow") && sub_err.contains("subcommand"),
+        "expected clear --follow/subcommand mutual-exclusion error, got:\n{sub_err}"
+    );
 }

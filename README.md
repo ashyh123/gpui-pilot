@@ -15,6 +15,22 @@ Testing and automating native GPUI apps usually forces a choice between fragile 
 - **Zero-boilerplate embedding** — `PilotServer::start_default` binds a private `0600` Unix socket with same-UID peer verification (`getpeereid` on macOS/BSD, `SO_PEERCRED` on Linux).
 - **Scriptable CLI & MCP** — drive apps from shell commands, strongly-typed Rust tests, interactive JSONL, or any MCP-compatible agent.
 
+## Follow a GPUI window
+
+With an opted-in development host running, use a dedicated local connection and a fresh output directory:
+
+```sh
+gpui-pilot --socket "$GPUI_PILOT_SOCKET" --follow --out ./review-01
+```
+
+Add `--window <id>` to pin a specific non-private window. Subscribe once per window. The command streams one event per line to stdout, writes `timeline.jsonl`, `timeline.md`, and a filterable offline `timeline.html` with private permissions, and stops when the window closes or the process exits. Refresh the HTML view to see new rows.
+
+- `platform` identifies GPUI platform input (synthetic OS input also takes this path). `pilot` identifies guarded automation. `gpui` reports initial controls, structural changes, focus, and closure. The last preceding input number in `after_input` only expresses ordering; verify results separately.
+- The stream omits typed characters, labels, raw text, URLs, and screenshots. Use non-sensitive stable control IDs, and only opt in safe state fields through `UiReviewHost::timeline_state`. Existing action journals and explicit screenshots can contain sensitive data.
+- Rapid `ScrollWheel` events on the same `(surface, target, unit)` are throttled (100 ms) and coalesced in-place (summing `dx`/`dy` and incrementing `data.coalesced`) without dropping events or breaking `t_us` monotonicity. Oversized events preserve non-null `layer`, `focus`, `focused`, and `state` metadata alongside `data.truncated: true` while redacting sensitive payloads.
+- Rust callers can use `client::follow::TimelineReader` with a dedicated connected client after `hello`. Each `read()` waits for an event or a 1-second heartbeat; no idle snapshot polling is needed. A per-stream queue holds up to 128 events. Once a closed stream has been drained, starting a new `timeline` on the same connection cleans up the finished stream automatically. Check `dropped_before` and `data.truncated`, and obtain a new snapshot on a separate connection when coverage is incomplete.
+- Hosts using a custom socket should route the `timeline` operation to `timeline::request` with a unique `u64` connection ID, then call `timeline::disconnect` on EOF. Keep these hooks in development builds. Apply `patches/gpui-ui-review.patch` first, then `patches/gpui-ui-timeline.patch`.
+
 ## Architecture
 
 ```
@@ -132,6 +148,10 @@ gpui-pilot --socket /tmp/app.sock --batch --out target/ui-review
 gpui-pilot --socket /tmp/app.sock --mcp --out target/ui-review
 ```
 
+### Multi-Window & Pinned Window Behavior
+
+Closing a pinned window via an action reports `window_closed` and clears `selected_window` back to the primary window. If a pinned window closes externally or disappears across a reconnect, `windows` / `ui_windows` reports `selection_required: true` and `observe` / actions require an explicit `select_window` (`<id>` or `null`) before issuing fresh refs.
+
 ## MCP Server Configuration
 
 `gpui-pilot mcp` exposes 16 tools (`ui_windows`, `ui_select_window`, `ui_snapshot`, `ui_screenshot`, `ui_find`, `ui_click`, `ui_hover`, `ui_drag`, `ui_scroll`, `ui_type`, `ui_press`, `ui_resize`, `ui_diff`, `ui_expect`, `ui_wait_for`, `ui_note`). It connects lazily on the first tool call and reconnects cleanly after host restarts.
@@ -164,7 +184,7 @@ gpui-pilot --socket /tmp/gpui-pilot-demo.sock snapshot
 
 ## Patching GPUI
 
-The optional `gpui` feature requires a pinned Zed/GPUI checkout (`ef075910c99ce2c8fd07da4174e7c3bb71513f35`) patched with `patches/gpui-ui-review.patch`, which exposes:
+The optional `gpui` feature requires a pinned Zed/GPUI checkout (`ef075910c99ce2c8fd07da4174e7c3bb71513f35`) with `patches/gpui-ui-review.patch` and `patches/gpui-ui-timeline.patch` applied in order, which exposes:
 
 - `Window::set_ui_review`
 - `Window::ui_review_frame`
@@ -173,10 +193,11 @@ The optional `gpui` feature requires a pinned Zed/GPUI checkout (`ef075910c99ce2
 - `Window::ui_review_input`
 - macOS `Window::render_to_image`
 
-To apply it against a local Zed checkout:
+To apply both patches against a local Zed checkout:
 
 ```sh
 git -C /path/to/zed apply /path/to/gpui-pilot/patches/gpui-ui-review.patch
+git -C /path/to/zed apply /path/to/gpui-pilot/patches/gpui-ui-timeline.patch
 ```
 
 Then point Cargo at the patched crate via `.cargo/config.toml`:

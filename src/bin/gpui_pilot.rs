@@ -171,6 +171,7 @@ impl SelectorFlags {
 }
 
 struct Config {
+    follow: bool,
     subcommand: Subcommand,
     explicit_subcommand: bool,
     socket: Option<PathBuf>,
@@ -208,6 +209,7 @@ GLOBAL OPTIONS:
                         (default: {DEFAULT_OUT_DIR}, env: GPUI_PILOT_OUT)
     --window <id>       Target a specific window id from `windows`
     --json              Emit machine-readable JSON output
+    --follow            Stream JSONL and record a timeline in a fresh --out directory
     --batch             Stop on first failure and require an assertion (shell mode)
     --mcp               Legacy flag equivalent to the `mcp` subcommand
     -h, --help          Show help (use `<subcommand> --help` for details)
@@ -488,6 +490,7 @@ fn parse_args() -> Result<Config, String> {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_OUT_DIR));
 
     let mut cfg = Config {
+        follow: false,
         subcommand: Subcommand::Shell,
         explicit_subcommand: false,
         socket: env_socket,
@@ -524,6 +527,7 @@ fn parse_args() -> Result<Config, String> {
                 cfg.subcommand = Subcommand::Mcp;
                 cfg.explicit_subcommand = true;
             }
+            "--follow" => cfg.follow = true,
             "--batch" => cfg.batch = true,
             "--json" => cfg.json_output = true,
             "--socket" => {
@@ -624,6 +628,9 @@ fn parse_args() -> Result<Config, String> {
         }
     }
 
+    if cfg.follow && (cfg.batch || cfg.explicit_subcommand) {
+        return Err("Use --follow without a subcommand or --batch".to_owned());
+    }
     if cfg.batch && cfg.subcommand == Subcommand::Mcp {
         return Err("--mcp and --batch are mutually exclusive".to_owned());
     }
@@ -1211,6 +1218,20 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    if cfg.follow {
+        return match gpui_pilot::client::follow::follow(
+            &socket,
+            cfg.method,
+            cfg.window,
+            &cfg.out_dir,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("Pilot timeline: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if cfg.subcommand == Subcommand::Mcp {
         return run_mcp(socket, cfg.method, cfg.out_dir);
     }
