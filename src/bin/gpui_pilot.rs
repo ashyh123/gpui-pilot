@@ -3,7 +3,7 @@
 use gpui_pilot::client::{LazySession, Session, SocketClient};
 use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
-use gpui_pilot::protocol::PilotError;
+use gpui_pilot::protocol::{code, PilotError};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -748,6 +748,11 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
+            if batch {
+                let msg = "Failed to read batch input from stdin";
+                emit_json(&json!({ "ok": false, "error": msg }));
+                let _ = session.record_batch_error(code::FAILED, msg);
+            }
             failed = true;
             break;
         };
@@ -757,8 +762,10 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
         let command: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(e) => {
-                emit_json(&json!({ "ok": false, "error": e.to_string() }));
+                let msg = e.to_string();
+                emit_json(&json!({ "ok": false, "error": &msg }));
                 if batch {
+                    let _ = session.record_batch_error(code::BAD_REQUEST, msg);
                     failed = true;
                     break;
                 }
@@ -782,10 +789,12 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
         }
     }
     if batch && !failed && !verified {
+        let msg = "Batch requires an assertion after the last input";
         emit_json(&json!({
             "ok": false,
-            "error": "Batch requires an assertion after the last input"
+            "error": msg
         }));
+        let _ = session.record_batch_error(code::BAD_REQUEST, msg);
         failed = true;
     }
     emit_json(&json!({ "report": session.report_path().display().to_string() }));

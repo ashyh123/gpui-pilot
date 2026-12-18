@@ -485,6 +485,11 @@ impl Session {
             if err.code == code::STALE_REF {
                 if let Some(pinned) = pinned_before {
                     if self.selection_required && self.selected_window.is_none() {
+                        if expectation.is_some() {
+                            return Err(PilotError::stale_ref(format!(
+                                "Pinned window {pinned} closed before expectation could be verified; select a window explicitly to verify on another window"
+                            )));
+                        }
                         closed_window = Some(pinned);
                         self.selection_required = false;
                         self.observe(false, None, Duration::from_secs(5))?;
@@ -769,10 +774,18 @@ impl Session {
                     && (ACTIONS.contains(&op.as_str()) || op == "expect" || op == "wait_for")
                 {
                     match self.observe(true, None, Duration::from_secs(5)) {
-                        Ok(_) => {
+                        Ok(frame) => {
                             for (k, v) in self.summary() {
                                 out.insert(k, v);
                             }
+                            out.insert(
+                                "screenshot_timing".to_owned(),
+                                Value::String("post_error".to_owned()),
+                            );
+                            out.insert(
+                                "evidence_window".to_owned(),
+                                frame.get("window").cloned().unwrap_or(Value::Null),
+                            );
                         }
                         Err(ev_err) => {
                             out.insert(
@@ -825,6 +838,23 @@ impl Session {
         self.out_dir.join("report.md")
     }
 
+    pub fn record_batch_error(
+        &mut self,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Result<(), PilotError> {
+        let msg = message.into();
+        self.trace.push(json!({
+            "step": self.trace.len() + 1,
+            "op": "batch",
+            "args": {},
+            "ok": false,
+            "code": code,
+            "error": msg,
+        }));
+        self.save()
+    }
+
     pub fn save(&self) -> Result<(), PilotError> {
         let steps_json = serde_json::to_string_pretty(&self.trace)
             .map_err(|e| PilotError::failed(e.to_string()))?;
@@ -847,15 +877,36 @@ impl Session {
             .iter()
             .filter(|s| s.get("ok").and_then(Value::as_bool) == Some(true))
             .count();
-        let failed = self
+        let failed_entries: Vec<&Value> = self
             .trace
             .iter()
             .filter(|s| s.get("ok").and_then(Value::as_bool) != Some(true))
-            .count();
+            .collect();
+        let failed = failed_entries.len();
+        let has_batch_failure = self.trace.iter().any(|s| {
+            s.get("op").and_then(Value::as_str) == Some("batch")
+                && s.get("ok").and_then(Value::as_bool) != Some(true)
+        });
 
-        let mut lines = vec![
-            "# GPUI Pilot UI Review".to_owned(),
-            String::new(),
+        let mut lines = vec!["# GPUI Pilot UI Review".to_owned(), String::new()];
+        if has_batch_failure || failed > 0 {
+            let summary = failed_entries
+                .iter()
+                .filter_map(|s| s.get("error").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let reason = if summary.is_empty() {
+                format!("{failed} failed request(s)")
+            } else {
+                summary
+            };
+            lines.push(format!("Result: FAILED ({reason})"));
+            lines.push(String::new());
+        } else if checks_ok > 0 && failed == 0 {
+            lines.push("Result: PASSED".to_owned());
+            lines.push(String::new());
+        }
+        lines.extend([
             format!(
                 "Dispatched {actions_ok} actions, assertions passed {checks_ok}/{}, failed requests {failed}.",
                 checks.len()
@@ -863,7 +914,7 @@ impl Session {
             String::new(),
             "Elapsed time covers tool execution only. Always verify outcomes with `expect`.".to_owned(),
             String::new(),
-        ];
+        ]);
 
         for (kind, title) in [
             ("defect", "Defects"),
@@ -918,10 +969,34 @@ impl Session {
                 .as_str()
                 .map(|outcome| format!("{outcome} · "))
                 .unwrap_or_default();
-            lines.push(format!("- {step} · `{op} {args}` · {outcome}{effect}"));
+            let window_tag = s
+                .get("window")
+                .and_then(Value::as_u64)
+                .map(|w| format!(" [window {w}]"))
+                .unwrap_or_default();
+            let closed_tag = s
+                .get("window_closed")
+                .and_then(Value::as_u64)
+                .map(|w| format!(" · window closed: {w}"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- {step} · `{op} {args}`{window_tag} · {outcome}{effect}{closed_tag}"
+            ));
             if let Some(shot) = s.get("screenshot").and_then(Value::as_str) {
+                let caption =
+                    if s.get("screenshot_timing").and_then(Value::as_str) == Some("post_error") {
+                        let win = s
+                            .get("evidence_window")
+                            .or_else(|| s.get("window"))
+                            .and_then(Value::as_u64)
+                            .map(|w| w.to_string())
+                            .unwrap_or_else(|| "unknown".to_owned());
+                        format!("Step {step} (captured after failure on window {win})")
+                    } else {
+                        format!("Step {step}")
+                    };
                 lines.push(String::new());
-                lines.push(format!("![Step {step}]({shot})"));
+                lines.push(format!("![{caption}]({shot})"));
                 lines.push(String::new());
             }
         }

@@ -782,6 +782,7 @@ fn cli_source_location_and_duplicate_id_diagnostics() {
     );
 }
 
+}
 #[test]
 fn doctor_forwards_window_and_passes_strict_operation_decoding() {
     let dir = TempDir::new("gp-cli-doc-win");
@@ -949,4 +950,151 @@ fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
             && text.contains("observe rejected by host"),
         "expected observe failure warning in text output, got:\n{text}"
     );
+}
+
+fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) -> Output {
+    let mut child = Command::new(BIN)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--batch",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gpui-pilot --batch");
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        };
+        stdin.write_all(payload.as_bytes()).expect("write batch stdin");
+    }
+    child.wait_with_output().expect("wait gpui-pilot --batch")
+}
+
+#[test]
+fn cli_batch_reports_pass_and_failure_reasons_consistently() {
+    let dir = TempDir::new("gp-batch-report");
+    let sock = dir.path().join("pilot.sock");
+    let (_server, _state) = spawn_mock_host(sock.clone());
+
+    // (a) expect passes
+    let out_pass = dir.path().join("out-pass");
+    let res_pass = run_batch(
+        &sock,
+        &out_pass,
+        &[
+            r#"{"op":"snapshot"}"#,
+            r#"{"op":"expect","state":{"value":"initial"}}"#,
+        ],
+    );
+    assert!(
+        res_pass.status.success(),
+        "expected batch pass, stdout: {}, stderr: {}",
+        stdout_str(&res_pass),
+        stderr_str(&res_pass)
+    );
+    let report_pass = fs::read_to_string(out_pass.join("report.md")).expect("read pass report.md");
+    assert!(
+        report_pass.contains("Result: PASSED"),
+        "expected Result: PASSED in report.md, got:\n{report_pass}"
+    );
+    assert!(
+        report_pass.contains("assertions passed 1/1, failed requests 0."),
+        "expected 1/1 assertions in report.md, got:\n{report_pass}"
+    );
+    assert!(
+        report_pass.contains("[window 100]"),
+        "expected [window 100] annotation in report.md, got:\n{report_pass}"
+    );
+
+    // (b) expect fails -> report.md has failure reason & post_error screenshot timing
+    let out_fail = dir.path().join("out-fail");
+    let res_fail = run_batch(
+        &sock,
+        &out_fail,
+        &[
+            r#"{"op":"snapshot"}"#,
+            r#"{"op":"expect","state":{"value":"wrong"}}"#,
+        ],
+    );
+    assert!(!res_fail.status.success());
+    let report_fail = fs::read_to_string(out_fail.join("report.md")).expect("read fail report.md");
+    let steps_fail: Value =
+        serde_json::from_str(&fs::read_to_string(out_fail.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_fail.contains("Result: FAILED ("),
+        "expected Result: FAILED in report.md, got:\n{report_fail}"
+    );
+    assert!(
+        report_fail.contains("captured after failure on window 100"),
+        "expected post_error screenshot caption in report.md, got:\n{report_fail}"
+    );
+    let step2 = &steps_fail.as_array().unwrap()[1];
+    assert_eq!(step2["ok"], false);
+    assert_eq!(step2["screenshot_timing"], "post_error");
+    assert_eq!(step2["evidence_window"], 100);
+
+    // (c) missing final assertion -> both report.md and steps.json record the error
+    let out_missing = dir.path().join("out-missing");
+    let res_missing = run_batch(&sock, &out_missing, &[r#"{"op":"snapshot"}"#]);
+    assert!(!res_missing.status.success());
+    let report_missing =
+        fs::read_to_string(out_missing.join("report.md")).expect("read missing report.md");
+    let steps_missing: Value =
+        serde_json::from_str(&fs::read_to_string(out_missing.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_missing.contains("Result: FAILED (Batch requires an assertion after the last input)"),
+        "expected missing assertion Result: FAILED in report.md, got:\n{report_missing}"
+    );
+    assert!(
+        report_missing.contains("failed requests 1."),
+        "expected failed requests >= 1 in report.md, got:\n{report_missing}"
+    );
+    let batch_err_entry = steps_missing
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == "batch" && s["ok"] == false)
+        .expect("expected batch error entry in steps.json");
+    assert_eq!(
+        batch_err_entry["error"],
+        "Batch requires an assertion after the last input"
+    );
+
+    // (d) invalid JSONL line -> both report.md and steps.json record parse failure
+    let out_parse = dir.path().join("out-parse");
+    let res_parse = run_batch(
+        &sock,
+        &out_parse,
+        &[r#"{"op":"snapshot"}"#, "{not valid json"],
+    );
+    assert!(!res_parse.status.success());
+    let report_parse =
+        fs::read_to_string(out_parse.join("report.md")).expect("read parse report.md");
+    let steps_parse: Value =
+        serde_json::from_str(&fs::read_to_string(out_parse.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_parse.contains("Result: FAILED ("),
+        "expected Result: FAILED in report.md, got:\n{report_parse}"
+    );
+    assert!(
+        report_parse.contains("failed requests 1."),
+        "expected failed requests >= 1 in report.md, got:\n{report_parse}"
+    );
+    let parse_err_entry = steps_parse
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == "batch" && s["ok"] == false)
+        .expect("expected batch parse error entry in steps.json");
+    assert_eq!(parse_err_entry["code"], "bad_request");
+    assert!(parse_err_entry["error"]
+        .as_str()
+        .is_some_and(|e| !e.is_empty()));
 }
