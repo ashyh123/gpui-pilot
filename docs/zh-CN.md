@@ -6,7 +6,9 @@
 
 离线验证 Agent 在原生 GPUI 应用里的点击是否真正带来了预期变化——安全、可追溯。
 
-> **演示 GIF 即将上线（`docs/race-demo.gif`）。** 在 macOS 上运行 `./scripts/demo-race.sh`，即可现场查看第一幕（裸坐标点击误触 Delete all）与第二幕（GPUI Pilot 拒绝过期 ref、重新观测并验证 `Archived: 3`）的对比。
+![第一幕：裸坐标点击误触 Delete all；第二幕：GPUI Pilot 拒绝过期 ref、重新观测并验证 Archived: 3](race-demo.gif)
+
+在 macOS 上运行 `./scripts/demo-race.sh`，即可现场查看第一幕（裸坐标点击误触 Delete all）与第二幕（GPUI Pilot 拒绝过期 ref、重新观测并验证 `Archived: 3`）的对比。
 
 ## 为什么与众不同
 

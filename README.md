@@ -8,7 +8,9 @@ Verify what an agent clicked in a native GPUI app actually changed — safely, o
 
 [中文指南](docs/zh-CN.md) · [IDE / MCP setup](docs/ide-mcp.md) · [Agent Skill](skills/gpui-pilot/SKILL.md) · [Embed in an app](docs/embedding.md) · [CLI, Rust and MCP reference](docs/reference.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
-> **Demo GIF coming soon (`docs/race-demo.gif`).** Run `./scripts/demo-race.sh` on macOS to see Act 1 (naive coordinate click hits Delete all) vs Act 2 (GPUI Pilot refuses the stale ref, re-observes, and verifies `Archived: 3`) live.
+![Act 1: naive coordinate click hits Delete all; Act 2: GPUI Pilot refuses the stale ref, re-observes, and verifies Archived: 3](docs/race-demo.gif)
+
+Run `./scripts/demo-race.sh` on macOS to see Act 1 (naive coordinate click hits Delete all) vs Act 2 (GPUI Pilot refuses the stale ref, re-observes, and verifies `Archived: 3`) live.
 
 ## Why GPUI Pilot is different
 
