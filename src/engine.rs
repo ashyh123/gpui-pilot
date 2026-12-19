@@ -3,8 +3,8 @@
 use gpui::{
     accesskit::{Action, Node, NodeId},
     point, px, size, App, Bounds, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta,
-    ScrollWheelEvent, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent,
+    Window,
 };
 use serde_json::{json, Value};
 
@@ -77,6 +77,10 @@ pub fn control(
     let x = f32::from(bounds.origin.x);
     let y = f32::from(bounds.origin.y);
     let position = painted.and_then(|_| sample_hit_point(window, id, x, y, w, h));
+    let handles_pointer = painted.is_some_and(|c| {
+        c.handles_pointer || position.is_some_and(|p| window.ui_review_handles_pointer(id, p))
+    });
+    let clickable = (n.supports_action(Action::Click) || handles_pointer) && !n.is_disabled();
     let mut value = json!({
         "key": id.0.to_string(),
         "id": painted.map_or("window", |c| c.id.as_str()),
@@ -84,7 +88,7 @@ pub fn control(
         "role": format!("{:?}", n.role()),
         "bounds": [x, y, w, h],
         "focused": focus == Some(id),
-        "clickable": n.supports_action(Action::Click) && !n.is_disabled(),
+        "clickable": clickable,
         "hit": position.is_some(),
     });
     if let Some(selected) = n.is_selected() {
@@ -99,9 +103,7 @@ pub fn control(
     if let Some(text) = n.value().filter(|_| n.role() != Role::PasswordInput) {
         value["value"] = json!(text);
     }
-    if n.is_disabled()
-        || (matches!(n.role(), Role::Button | Role::MenuItem) && !n.supports_action(Action::Click))
-    {
+    if n.is_disabled() || (matches!(n.role(), Role::Button | Role::MenuItem) && !clickable) {
         value["disabled"] = json!(true);
     }
     compute_guard_token(&mut value, root, focus, context);
@@ -175,14 +177,20 @@ pub fn act(
             if node["role"] != "Window" && node["focused"] != true {
                 return Err(PilotError::bad_request("Keyboard target is not focused"));
             }
-            let key = Keystroke::parse(&key)
+            let key = Keystroke::parse_with_os(&key, cx.platform_info().os)
                 .map_err(|_| PilotError::bad_request("Invalid GPUI keystroke"))?;
             crate::timeline::pilot(w, cx, &node, "press", Some(&key));
             w.dispatch_keystroke(key.clone(), cx);
             w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
         }
         Operation::Type { text } => {
-            if node["role"] != "TextInput"
+            let role = node["role"].as_str().unwrap_or("");
+            if role == "PasswordInput" {
+                return Err(PilotError::bad_request(
+                    "PasswordInput text entry is blocked until secret redaction is enabled",
+                ));
+            }
+            if !crate::protocol::is_typeable_role(role)
                 || node["focused"] != true
                 || text.is_empty()
                 || text.len() > 8192
@@ -218,7 +226,7 @@ pub fn act(
             crate::timeline::pilot(w, cx, &node, "scroll", None);
             mouse_move(w, cx, p, false);
             w.dispatch_event(
-                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: p,
                     delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
                     touch_phase: gpui::TouchPhase::Moved,

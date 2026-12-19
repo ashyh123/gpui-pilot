@@ -1,8 +1,11 @@
+mod common;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
+use common::TempDir;
 use gpui_pilot::client::{LazySession, Session, SocketClient};
 use gpui_pilot::locator::{Expectation, Locator, WaitState};
 use gpui_pilot::protocol::{code, PilotError};
-use gpui_pilot::server::{ServerConfig, UnixRpcServer};
+use gpui_pilot::server::{env_server_config, ServerConfig, UnixRpcServer};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -11,31 +14,7 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::time::Duration;
 
 const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82";
 
@@ -58,6 +37,10 @@ fn spawn_fake_ui_server(
     let state_bg = Arc::clone(&state);
     let cfg = config.unwrap_or_else(|| ServerConfig::new(socket_path));
     let server = UnixRpcServer::bind(cfg, move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         let mut st = state_bg.lock().unwrap();
         match op {
@@ -231,6 +214,17 @@ fn wait_state_and_expectation_builders() {
         assert_eq!(expected.as_str(), s);
     }
     assert!(WaitState::from_str("bogus").is_err());
+    for alias in ["gone", "detached", "invisible"] {
+        let err = WaitState::from_str(alias).unwrap_err();
+        assert!(
+            err.message.contains("did you mean 'hidden'?")
+                && err
+                    .message
+                    .contains("visible, hidden, focused, enabled, disabled, or hit"),
+            "unexpected WaitState::from_str({alias}) error: {}",
+            err.message
+        );
+    }
 
     let args = Expectation::new()
         .layer("primary")
@@ -266,6 +260,11 @@ fn typed_session_methods_work_against_unix_rpc_server() {
 
     let client = SocketClient::connect(&sock, "pilot").expect("connect");
     let mut session = Session::new(client, out_dir).expect("session");
+
+    let act_before_obs = session.click_locator(&Locator::id("inc")).unwrap_err();
+    assert!(act_before_obs.message.contains(
+        "Observe before acting (start with {\"op\":\"snapshot\"} before sending actions)"
+    ));
 
     let snap = session.snapshot().expect("snapshot");
     assert_eq!(snap["ready"], true);
@@ -425,4 +424,92 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     assert_eq!(reconnected["ok"], true);
     drop(ui_server_2);
     assert!(!sock.exists(), "socket should be removed on drop");
+}
+
+#[test]
+fn binding_and_cleanup_preserve_files_links_and_replacement_servers() {
+    let dir = TempDir::new("gp-guard");
+    let path = dir.path().join("ui.sock");
+    let bind = || UnixRpcServer::bind(ServerConfig::new(&path), |_, _| {});
+    fs::write(&path, "keep").unwrap();
+    assert!(bind().is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep");
+
+    let other = dir.path().join("data");
+    fs::rename(&path, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(bind().is_err());
+    assert!(path.is_symlink());
+    fs::remove_file(&path).unwrap();
+
+    // A previous crash can leave a socket without a listener.
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    let mut first = bind().unwrap();
+    assert!(bind().is_err());
+    first.stop();
+    let replacement = bind().unwrap();
+    drop(first);
+    assert!(SocketClient::connect(&path, "pilot")
+        .unwrap()
+        .hello()
+        .is_ok());
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "unrelated").unwrap();
+    drop(replacement);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated");
+}
+
+#[test]
+fn env_server_config_parses_socket_method_and_background() {
+    use std::ffi::OsString;
+
+    // Unset, empty, or whitespace-only socket disables the server.
+    assert!(env_server_config(None, None, None).is_none());
+    assert!(env_server_config(Some(OsString::from("")), None, None).is_none());
+    assert!(env_server_config(Some(OsString::from("   \t\n ")), None, None).is_none());
+
+    // Socket set -> defaults: method = "pilot", background = false.
+    let (cfg, bg) = env_server_config(Some(OsString::from("/tmp/app.sock")), None, None)
+        .expect("socket should yield config");
+    assert_eq!(cfg.socket_path, PathBuf::from("/tmp/app.sock"));
+    assert_eq!(cfg.method, "pilot");
+    assert!(cfg.accept_legacy_method);
+    assert!(!bg);
+
+    // Background mode accepts "1" or ASCII case-insensitive "true".
+    for val in ["1", "true", "TRUE", "True"] {
+        let (_, bg) = env_server_config(
+            Some(OsString::from("/tmp/app.sock")),
+            None,
+            Some(val.to_owned()),
+        )
+        .expect("socket should yield config");
+        assert!(bg, "expected background=true for {val:?}");
+    }
+    for val in ["0", "false", "FALSE", "", "yes"] {
+        let (_, bg) = env_server_config(
+            Some(OsString::from("/tmp/app.sock")),
+            None,
+            Some(val.to_owned()),
+        )
+        .expect("socket should yield config");
+        assert!(!bg, "expected background=false for {val:?}");
+    }
+
+    // Custom method overrides default only when non-empty.
+    let (cfg, _) = env_server_config(
+        Some(OsString::from("/tmp/app.sock")),
+        Some("custom_ui".to_owned()),
+        None,
+    )
+    .expect("socket should yield config");
+    assert_eq!(cfg.method, "custom_ui");
+
+    let (cfg, _) = env_server_config(
+        Some(OsString::from("/tmp/app.sock")),
+        Some(String::new()),
+        None,
+    )
+    .expect("socket should yield config");
+    assert_eq!(cfg.method, "pilot");
 }

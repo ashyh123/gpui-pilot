@@ -16,27 +16,35 @@ if [[ ! -x "$DEMO_BIN" ]]; then
   exit 1
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gpui-pilot-demo-smoke.XXXXXX")"
+umask 077
+mkdir -p "$REPO_ROOT/target/pilot-runs"
+OUT_DIR=$(mktemp -d "$REPO_ROOT/target/pilot-runs/demo.XXXXXX")
+TMP_DIR=$(mktemp -d /tmp/gpui-pilot.XXXXXX)
 SOCK="$TMP_DIR/demo.sock"
-OUT_DIR="$TMP_DIR/out"
-mkdir -p "$OUT_DIR"
-
 DEMO_PID=""
+FOLLOW_PID=""
 cleanup() {
-  if [[ -n "$DEMO_PID" ]] && kill -0 "$DEMO_PID" 2>/dev/null; then
-    kill "$DEMO_PID" 2>/dev/null || true
-    wait "$DEMO_PID" 2>/dev/null || true
-  fi
+  for pid in "$FOLLOW_PID" "$DEMO_PID"; do
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 pilot() {
   "$PILOT_BIN" --socket "$SOCK" --method pilot --out "$OUT_DIR" "$@"
 }
 
-echo "[smoke] Starting demo-app in background..."
-"$DEMO_BIN" --background --socket "$SOCK" >"$TMP_DIR/demo.log" 2>&1 &
+echo "Pilot results: $OUT_DIR" >&2
+if [[ "${1:-}" == --watch ]]; then
+  "$DEMO_BIN" --socket "$SOCK" >"$TMP_DIR/demo.log" 2>&1 &
+else
+  "$DEMO_BIN" --background --socket "$SOCK" >"$TMP_DIR/demo.log" 2>&1 &
+fi
 DEMO_PID=$!
 
 for _ in $(seq 1 100); do
@@ -56,10 +64,30 @@ if [[ ! -S "$SOCK" ]]; then
   exit 1
 fi
 
-echo "[smoke] 1/7 doctor"
+if [[ "${1:-}" == --watch ]]; then
+  echo "Interact with the demo window. Press Ctrl-C to stop." >&2
+  echo "To connect from a second terminal in the repository root, run" >&2
+  echo "export GPUI_PILOT_SOCKET=$SOCK" >&2
+  echo "./target/debug/gpui-pilot snapshot" >&2
+  "$PILOT_BIN" --socket "$SOCK" --method pilot --out "$OUT_DIR" --follow &
+  FOLLOW_PID=$!
+  wait "$FOLLOW_PID"
+  exit
+fi
+
+"$PILOT_BIN" --socket "$SOCK" --method pilot --out "$OUT_DIR" --follow >/dev/null &
+FOLLOW_PID=$!
+for _ in $(seq 1 100); do
+  [[ -s "$OUT_DIR/timeline.jsonl" ]] && break
+  kill -0 "$FOLLOW_PID"
+  sleep 0.05
+done
+[[ -s "$OUT_DIR/timeline.jsonl" ]] || { echo "No initial timeline event" >&2; exit 1; }
+
+echo "[smoke] 1/8 doctor"
 pilot doctor
 
-echo "[smoke] 2/7 snapshot"
+echo "[smoke] 2/8 snapshot"
 SNAP="$(pilot snapshot)"
 echo "$SNAP"
 for id in inc-btn dec-btn new-task-input open-inspector-btn; do
@@ -69,8 +97,8 @@ for id in inc-btn dec-btn new-task-input open-inspector-btn; do
   fi
 done
 
-echo "[smoke] 3/7 counter increment"
-pilot click --id inc-btn
+echo "[smoke] 3/8 counter increment"
+pilot click --role Button --name Increment
 SNAP_AFTER_INC="$(pilot snapshot --json)"
 python3 - "$SNAP_AFTER_INC" <<'PY'
 import json, sys
@@ -85,13 +113,15 @@ assert lbl is not None and "1" in (lbl.get("name", "") + lbl.get("value", "")), 
 print("  verified: count=1, dec-btn enabled")
 PY
 
-echo "[smoke] 4/7 text input + enter"
+echo "[smoke] 4/8 text input + enter"
 pilot click --id new-task-input
 pilot type "Ship gpui-pilot"
 pilot press enter
 pilot wait-for --contains "Ship gpui-pilot" --state visible
 
-echo "[smoke] 5/7 hover-reveal delete + confirmation prompt"
+echo "[smoke] 5/8 hover-reveal delete + confirmation prompt"
+pilot hover --id inc-btn
+pilot wait-for --id delete-task-1 --state hidden
 pilot hover --id task-card-1
 pilot wait-for --id delete-task-1 --state visible
 pilot click --id delete-task-1
@@ -100,7 +130,7 @@ pilot click --role Button --name "Delete"
 pilot wait-for --id gpui-pilot-prompt --state hidden
 pilot wait-for --contains "Audit accessibility" --state hidden
 
-echo "[smoke] 6/7 multi-window + cmd-w close"
+echo "[smoke] 6/8 multi-window + cmd-w close"
 pilot click --id open-inspector-btn
 sleep 0.2
 WINS_JSON="$(pilot windows --json)"
@@ -127,7 +157,7 @@ assert len(wins) == 1, f"expected 1 window after cmd-w, got {len(wins)}: {wins}"
 print("  verified: inspector closed cleanly (1 window remaining)")
 PY
 
-echo "[smoke] 7/7 screenshot"
+echo "[smoke] 7/8 screenshot"
 SHOT_JSON="$(pilot screenshot --json)"
 python3 - "$SHOT_JSON" "$OUT_DIR" <<'PY'
 import json, os, sys
@@ -145,4 +175,25 @@ assert sig == b"\x89PNG\r\n\x1a\n", f"invalid PNG signature in {path}: {sig!r}"
 print(f"  verified: {path} ({size} bytes)")
 PY
 
+echo "[smoke] 8/8 timeline"
+kill -0 "$FOLLOW_PID"
+python3 - "$OUT_DIR" <<'PYTEST'
+from pathlib import Path
+import json, sys
+
+folder = Path(sys.argv[1])
+raw = (folder / "timeline.jsonl").read_text()
+events = [json.loads(line) for line in raw.splitlines()]
+assert events[0]["kind"] == "start"
+assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
+assert not any(e.get("dropped_before") or e["data"].get("truncated") for e in events)
+assert "Ship gpui-pilot" not in raw
+inputs = [e["data"] for e in events if e["source"] == "pilot"]
+assert sum(e["action"] == "click" and e["target"] == "inc-btn" for e in inputs) == 1
+assert any("count-label" in e["data"].get("diff", {}).get("changed", []) for e in events)
+assert any("delete-task-1" in e["data"].get("diff", {}).get("added", []) for e in events)
+assert all((folder / ("timeline." + ext)).stat().st_size for ext in ("html", "md"))
+print(f"  verified: {len(events)} events, {len(inputs)} primary-window inputs")
+PYTEST
 echo "[smoke] PASS"
+echo "Timeline: $OUT_DIR/timeline.html"

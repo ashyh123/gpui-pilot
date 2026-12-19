@@ -2,7 +2,7 @@ use gpui::{
     div, px, rgba, size, App, AppContext as _, Bounds, Context, Element, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, GlobalElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, ParentElement, Pixels,
-    Point, PromptLevel, Render, Role, StatefulInteractiveElement, Styled, Subscription,
+    Point, PromptLevel, Render, Role, StatefulInteractiveElement, Styled, Subscription, TaskExt,
     UTF16Selection, Window, WindowBounds, WindowOptions,
 };
 use gpui_pilot::{PilotServerBuilder, PilotServerHandle, SimpleHost};
@@ -17,7 +17,9 @@ struct CliArgs {
 fn parse_args() -> CliArgs {
     let mut socket = std::env::var_os("GPUI_PILOT_SOCKET")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/gpui-pilot-demo.sock"));
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("gpui-pilot-{}.sock", std::process::id()))
+        });
     let mut background = std::env::var("GPUI_PILOT_BACKGROUND")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -48,14 +50,6 @@ enum TaskInputEvent {
 
 struct InputBridge {
     input: Entity<TaskInput>,
-}
-
-impl IntoElement for InputBridge {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for InputBridge {
@@ -388,11 +382,11 @@ struct DemoApp {
     tasks: Vec<TaskItem>,
     input: Entity<TaskInput>,
     _input_sub: Subscription,
-    _pilot: Option<PilotServerHandle>,
+    _pilot: PilotServerHandle,
 }
 
 impl DemoApp {
-    fn new(pilot: Option<PilotServerHandle>, cx: &mut Context<Self>) -> Self {
+    fn new(pilot: PilotServerHandle, cx: &mut Context<Self>) -> Self {
         let input = cx.new(TaskInput::new);
         let input_sub = cx.subscribe(&input, |this, _, event: &TaskInputEvent, cx| {
             let TaskInputEvent::Submit(title) = event;
@@ -451,7 +445,7 @@ impl DemoApp {
 
     fn open_inspector(&self, cx: &mut Context<Self>) {
         let bounds = Bounds::centered(None, size(px(380.0), px(220.0)), cx);
-        let _ = cx.open_window(
+        cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
@@ -464,7 +458,8 @@ impl DemoApp {
                 window.focus(&focus, cx);
                 view
             },
-        );
+        )
+        .detach_and_log_err(cx);
     }
 }
 
@@ -525,6 +520,33 @@ impl Render for DemoApp {
                     )
             })
             .collect::<Vec<_>>();
+
+        // Exercise the same semantic selector and postcondition with both renderers.
+        #[cfg(feature = "kit")]
+        let increment = gpui_kit::component::button::Button::new("inc-btn")
+            .label("Increment")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.count += 1;
+                cx.notify();
+            }));
+        #[cfg(not(feature = "kit"))]
+        let increment = div()
+            .id("inc-btn")
+            .role(Role::Button)
+            .aria_label("Increment")
+            .tab_index(0)
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(rgba(0x2563ebff))
+            .text_color(rgba(0xffffffff))
+            .text_size(px(14.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.count += 1;
+                cx.notify();
+            }))
+            .child("Increment");
 
         let dec_btn = div()
             .id("dec-btn")
@@ -620,25 +642,7 @@ impl Render for DemoApp {
                         div()
                             .flex()
                             .gap(px(10.0))
-                            .child(
-                                div()
-                                    .id("inc-btn")
-                                    .role(Role::Button)
-                                    .aria_label("Increment")
-                                    .tab_index(0)
-                                    .px(px(14.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba(0x2563ebff))
-                                    .text_color(rgba(0xffffffff))
-                                    .text_size(px(14.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.count += 1;
-                                        cx.notify();
-                                    }))
-                                    .child("Increment"),
-                            )
+                            .child(increment)
                             .child(dec_btn)
                             .child(
                                 div()
@@ -682,24 +686,39 @@ impl Render for DemoApp {
 
 fn main() {
     let args = parse_args();
-    gpui_platform::application().run(move |cx: &mut App| {
+    #[cfg(feature = "kit")]
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    #[cfg(not(feature = "kit"))]
+    let app = gpui_platform::application();
+
+    app.run(move |cx: &mut App| {
+        #[cfg(feature = "kit")]
+        gpui_kit::init(cx);
         if args.background {
             cx.begin_background_ui_review();
         }
-        let pilot = PilotServerBuilder::new(&args.socket)
-            .background_mode(args.background)
-            .install_prompt_builder(true)
-            .start(SimpleHost, cx)
-            .ok();
-
-        let bounds = Bounds::centered(None, size(px(620.0), px(580.0)), cx);
-        let _ = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|cx| DemoApp::new(pilot, cx)),
-        );
-        cx.activate(!args.background);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(620.0), px(580.0)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        let build = move |_: &mut Window, cx: &mut App| {
+            let pilot = PilotServerBuilder::new(&args.socket)
+                .install_prompt_builder(true)
+                .start(SimpleHost, cx)
+                .expect("bind Pilot socket");
+            eprintln!("Pilot socket: {}", args.socket.display());
+            cx.new(|cx| DemoApp::new(pilot, cx))
+        };
+        #[cfg(feature = "kit")]
+        gpui_kit::open_window(options, cx, build).detach_and_log_err(cx);
+        #[cfg(not(feature = "kit"))]
+        cx.open_window(options, build).detach_and_log_err(cx);
+        if !args.background {
+            cx.activate(true);
+        }
     });
 }

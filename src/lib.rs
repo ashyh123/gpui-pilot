@@ -1,8 +1,14 @@
 //! Standalone GPUI UI review engine, compositor, socket client, server, and MCP server.
 
+// Feature-unify the upstream Metal capture implementation with the app.
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+use gpui_platform_macos as _;
+
 #[cfg(unix)]
 pub mod client;
 pub mod compositor;
+#[cfg(unix)]
+pub mod discovery;
 pub mod locator;
 pub mod mcp;
 pub mod protocol;

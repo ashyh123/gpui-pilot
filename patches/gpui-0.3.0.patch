@@ -1,0 +1,345 @@
+diff --git a/src/app.rs b/src/app.rs
+index f1a55cb..2708cb1 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1064,6 +1064,7 @@ pub struct App {
+     /// Whether the app was created by [`Application::new_inaccessible`]. No
+     /// accesskit APIs will be called when this flag is set.
+     pub(crate) accessibility_force_disabled: bool,
++    pub(crate) background_ui_review: bool,
+     pending_updates: usize,
+     quit_mode: QuitMode,
+     quitting: bool,
+@@ -1180,6 +1181,7 @@ impl App {
+                 synced_animation_epoch,
+                 power_mode,
+                 accessibility_force_disabled: false,
++                background_ui_review: false,
+
+                 #[cfg(any(test, feature = "test-support", debug_assertions))]
+                 name: None,
+@@ -1826,9 +1828,17 @@ impl App {
+         })
+     }
+
++    /// Keep all review windows offscreen, including transient popups. GPUI
++    /// focus and event dispatch still run inside those windows.
++    pub fn begin_background_ui_review(&mut self) {
++        self.background_ui_review = true;
++    }
++
+     /// Instructs the platform to activate the application by bringing it to the foreground.
+     pub fn activate(&self, ignoring_other_apps: bool) {
+-        self.platform.activate(ignoring_other_apps);
++        if !self.background_ui_review {
++            self.platform.activate(ignoring_other_apps);
++        }
+     }
+
+     /// Hide the application at the platform level.
+diff --git a/src/elements/div.rs b/src/elements/div.rs
+index 7d67693..42adf7e 100644
+--- a/src/elements/div.rs
++++ b/src/elements/div.rs
+@@ -2656,6 +2656,29 @@ impl Interactivity {
+                 }
+
+                 window.with_element_opacity(style.opacity, |window| {
++                    if window.a11y.inspecting && window.element_opacity() > 0.0 {
++                        let handles_pointer = !self.click_listeners.is_empty()
++                            || !self.mouse_down_listeners.is_empty()
++                            || self.drag_listener.is_some();
++                        if handles_pointer {
++                            if let Some(hit) = hitbox {
++                                window.review_pointer_hitboxes.insert(hit.id);
++                            }
++                        }
++                        if let Some(global_id) = global_id {
++                            let node_id = global_id.accesskit_node_id();
++                            if window.a11y.node_bounds.contains_key(&node_id) {
++                                let bounds = bounds.intersect(&window.content_mask().bounds);
++                                let control = crate::window::ReviewControl {
++                                    id: global_id.last().map(ToString::to_string).unwrap_or_default(),
++                                    bounds,
++                                    hitbox: hitbox.map(|hit| hit.id),
++                                    handles_pointer,
++                                };
++                                window.review_controls.insert(node_id, control);
++                            }
++                        }
++                    }
+                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                         window.with_text_style(style.text_style().cloned(), |window| {
+                             window.with_content_mask(
+diff --git a/src/view.rs b/src/view.rs
+index 8173b28..8f6a005 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -484,7 +484,7 @@ fn request_layout_view(
+     render: &mut dyn FnMut(&mut Window, &mut App) -> AnyElement,
+ ) -> (LayoutId, Option<AnyElement>) {
+     window.with_rendered_view(entity_id, |window| {
+-        let caching_disabled = window.is_inspector_picking(cx);
++        let caching_disabled = window.is_inspector_picking(cx) || window.a11y.inspecting;
+         match cached_style {
+             Some(style) if !caching_disabled => {
+                 let mut root_style = Style::default();
+@@ -613,7 +613,7 @@ fn paint_view(
+     cx: &mut App,
+ ) {
+     window.with_rendered_view(entity_id, |window| {
+-        let caching_disabled = window.is_inspector_picking(cx);
++        let caching_disabled = window.is_inspector_picking(cx) || window.a11y.inspecting;
+         if cached && !caching_disabled {
+             window.with_element_state::<ViewElementState, _>(
+                 global_id.unwrap(),
+diff --git a/src/window.rs b/src/window.rs
+index 1e993e6..13be2ad 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -87,6 +87,22 @@ use crate::util::{
+ };
+ pub use prompts::*;
+
++/// Opt-in callback for the local review tool. Some is a platform input before
++/// dispatch, None a completed draw. Programmatic dispatch bypasses on_input.
++pub type UiReviewListener = fn(&Window, Option<&PlatformInput>, &mut App);
++
++/// Painted geometry in logical window coordinates, scoped to a single frame.
++pub struct ReviewControl {
++    /// Leaf of the GPUI element ID path, for human-readable selectors.
++    pub id: String,
++    /// Visible portion after clipping.
++    pub bounds: Bounds<Pixels>,
++    /// Hitbox used for pointer dispatch.
++    pub hitbox: Option<HitboxId>,
++    /// Includes controls using mouse-down instead of click.
++    pub handles_pointer: bool,
++}
++
+ /// Default window size used when no explicit size is provided.
+ pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
+
+@@ -1609,6 +1625,10 @@ pub struct Window {
+     #[cfg(feature = "profiler")]
+     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
+     pub(crate) a11y: A11y,
++    background_ui_review: bool,
++    review_listener: Option<UiReviewListener>,
++    pub(crate) review_controls: FxHashMap<accesskit::NodeId, ReviewControl>,
++    pub(crate) review_pointer_hitboxes: FxHashSet<HitboxId>,
+ }
+
+ #[derive(Clone, Debug, Default)]
+@@ -1993,8 +2013,8 @@ impl Window {
+                 app_owns_titlebar_drag,
+                 is_resizable,
+                 is_minimizable,
+-                focus,
+-                show,
++                focus: focus && !cx.background_ui_review,
++                show: show && !cx.background_ui_review,
+                 display_id,
+                 window_min_size,
+                 app_id: app_id.clone(),
+@@ -2583,7 +2603,12 @@ impl Window {
+             let mut cx = cx.to_async();
+             Box::new(move |event| {
+                 handle
+-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
++                    .update(&mut cx, |_, window, cx| {
++                        if let Some(listener) = window.review_listener {
++                            listener(window, Some(&event), cx);
++                        }
++                        window.dispatch_event(event, cx)
++                    })
+                     .with_context(|| {
+                         format!("dispatching input for window {:?}", handle.window_id())
+                     })
+@@ -2808,6 +2833,10 @@ impl Window {
+             inspector: None,
+             #[cfg(feature = "profiler")]
+             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
++            review_controls: FxHashMap::default(),
++            review_pointer_hitboxes: FxHashSet::default(),
++            background_ui_review: cx.background_ui_review,
++            review_listener: None,
+             a11y: A11y::new(
+                 a11y_active_flag,
+                 accessibility_force_disabled,
+@@ -4359,6 +4388,9 @@ impl Window {
+             self.debug_frame_overlay.record_frame(draw_duration);
+         }
+
++        if let Some(listener) = self.review_listener {
++            listener(self, None, cx);
++        }
+         // Exit the scope to obtain the arena-clear token this draw owes; the
+         // scope's teardown itself happens in `ElementArenaScope::drop`.
+         arena_scope.exit(&cx.element_arena)
+@@ -4458,6 +4490,8 @@ impl Window {
+
+         self.a11y.sync_active_flag();
+         if self.a11y.is_active() {
++            self.review_controls.clear();
++            self.review_pointer_hitboxes.clear();
+             self.a11y.begin_frame();
+         }
+
+@@ -4560,7 +4594,9 @@ impl Window {
+         self.a11y.sync_active_flag();
+         let a11y_active_end_of_frame = self.a11y.is_active();
+
+-        let should_send_a11y_update = a11y_active_start_of_frame && a11y_active_end_of_frame;
++        let should_send_a11y_update = a11y_active_start_of_frame
++            && a11y_active_end_of_frame
++            && self.a11y.platform_active();
+
+         if a11y_active_start_of_frame {
+             // Harvest frame metadata for the debug dump while the live window
+@@ -7658,7 +7694,9 @@ impl Window {
+
+     /// Focus the current window and bring it to the foreground at the platform level.
+     pub fn activate_window(&self) {
+-        self.platform_window.activate();
++        if !self.background_ui_review {
++            self.platform_window.activate();
++        }
+     }
+
+     /// Requests that the operating system draw attention to this window.
+@@ -8042,6 +8080,77 @@ impl Window {
+         self.a11y.is_active()
+     }
+
++    /// Maintain a live local tree only while this window has a subscriber.
++    pub fn set_ui_review_listener(&mut self, listener: Option<UiReviewListener>) {
++        self.review_listener = listener;
++        self.set_ui_review(listener.is_some());
++    }
++
++    /// Build the local tree independently of the system accessibility adapter.
++    pub fn set_ui_review(&mut self, enabled: bool) {
++        let enabled = enabled || self.review_listener.is_some();
++        if self.a11y.inspecting != enabled {
++            self.a11y.inspecting = enabled;
++            self.review_controls.clear();
++            self.review_pointer_hitboxes.clear();
++            self.refresh();
++        }
++    }
++
++    /// Last completed frame, actual keyboard focus and monotonic frame number.
++    pub fn ui_review_frame(&self) -> Option<(&accesskit::TreeUpdate, Option<accesskit::NodeId>, u64)> {
++        self.a11y.inspecting.then(|| self.a11y.debug.review_frame()).flatten()
++    }
++
++    /// Painted div for an accessibility node.
++    pub fn ui_review_control(&self, id: accesskit::NodeId) -> Option<&ReviewControl> {
++        self.review_controls.get(&id)
++    }
++
++    /// Use GPUI's actual z-order, clipping and pointer occlusion rules.
++    pub fn ui_review_hit(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool {
++        let Some(control) = self.review_controls.get(&id) else { return false };
++        let Some(wanted) = control.hitbox else { return false };
++        let hit = self.rendered_frame.hit_test(position);
++        for candidate in hit.ids.iter().take(hit.hover_hitbox_count) {
++            if *candidate == wanted {
++                return true;
++            }
++            if self.review_pointer_hitboxes.contains(candidate) {
++                return false;
++            }
++        }
++        false
++    }
++
++    /// Whether `id` or an enclosing trigger hitbox at `position` handles pointer events.
++    pub fn ui_review_handles_pointer(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool {
++        let Some(control) = self.review_controls.get(&id) else { return false };
++        if control.handles_pointer {
++            return true;
++        }
++        let Some(wanted) = control.hitbox else { return false };
++        let hit = self.rendered_frame.hit_test(position);
++        let mut saw_wanted = false;
++        for candidate in hit.ids.iter().take(hit.hover_hitbox_count) {
++            if *candidate == wanted {
++                saw_wanted = true;
++            } else if saw_wanted && self.review_pointer_hitboxes.contains(candidate) {
++                return true;
++            }
++        }
++        false
++    }
++
++    /// Commit text through the same focused input handler used by the platform.
++    pub fn ui_review_input(&mut self, text: &str, cx: &mut App) -> bool {
++        if !self.a11y.inspecting { return false; }
++        let Some(mut handler) = self.platform_window.take_input_handler() else { return false };
++        handler.dispatch_input(text, self, cx);
++        self.platform_window.set_input_handler(handler);
++        true
++    }
++
+     /// Debug representation of the last frame's accessibility information.
+     pub fn debug_a11y_tree_json(&self) -> Option<String> {
+         self.a11y.debug_tree_json()
+diff --git a/src/window/a11y.rs b/src/window/a11y.rs
+index 882e661..b47c0fe 100644
+--- a/src/window/a11y.rs
++++ b/src/window/a11y.rs
+@@ -147,6 +147,7 @@ pub(crate) struct A11y {
+     /// At the end of the frame, we re-call [`Self::sync_active_flag`] to
+     /// determine whether we should actually send the finished [`TreeUpdate`].
+     active_this_frame: bool,
++    pub(crate) inspecting: bool,
+     pub(crate) nodes: A11yNodeBuilder,
+     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
+     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+@@ -159,7 +160,7 @@ pub(crate) struct A11y {
+     last_focus_without_node: Option<FocusId>,
+     /// Retains the last tree update (and, in debug builds, per-node provenance)
+     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
+-    debug: debug::A11yDebug,
++    pub(crate) debug: debug::A11yDebug,
+     /// Maps a view's [`EntityId`] to its `Render` type name
+     #[cfg(debug_assertions)]
+     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
+@@ -175,6 +176,7 @@ impl A11y {
+             force_disabled,
+             active_flag,
+             active_this_frame: false,
++            inspecting: false,
+             nodes: A11yNodeBuilder::new(),
+             focus_ids: FxHashMap::default(),
+             node_bounds: FxHashMap::default(),
+@@ -212,7 +214,11 @@ impl A11y {
+     /// See the docs for [`Self::active_flag`] and [`Self::active_this_frame`]
+     /// for more commentary.
+     pub(crate) fn sync_active_flag(&mut self) {
+-        self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
++        self.active_this_frame = self.inspecting || self.platform_active();
++    }
++
++    pub(crate) fn platform_active(&self) -> bool {
++        self.is_enabled() && self.active_flag.load(Ordering::SeqCst)
+     }
+
+     pub(crate) fn is_enabled(&self) -> bool {
+diff --git a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
+index e184c3f..5ecb210 100644
+--- a/src/window/a11y/debug.rs
++++ b/src/window/a11y/debug.rs
+@@ -68,6 +68,10 @@ pub(crate) struct A11yDebug {
+ }
+
+ impl A11yDebug {
++    pub(crate) fn review_frame(&self) -> Option<(&TreeUpdate, Option<NodeId>, u64)> {
++        Some((self.last_tree_update.as_ref()?, self.last_gpui_focus, self.frame_number))
++    }
++
+     pub(crate) fn capture(
+         &mut self,
+         update: &TreeUpdate,

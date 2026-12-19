@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -42,6 +42,66 @@ impl ServerConfig {
     }
 }
 
+fn is_truthy(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+}
+
+/// Parse Pilot server configuration from environment-like values.
+///
+/// Returns `None` when `socket` is `None` or empty/whitespace-only.
+/// When `socket` is `"auto"` (ASCII case-insensitive), allocates a private socket path
+/// under [`crate::discovery::registry_dir()`] via [`crate::discovery::default_auto_socket_path`].
+/// Non-empty `method` overrides [`ServerConfig::method`].
+/// `background` values of `"1"` or ASCII case-insensitive `"true"` enable background mode.
+#[doc(hidden)]
+pub fn env_server_config(
+    socket: Option<std::ffi::OsString>,
+    method: Option<String>,
+    background: Option<String>,
+) -> Option<(ServerConfig, bool)> {
+    let socket = socket?;
+    let socket_text = socket.to_string_lossy();
+    let trimmed = socket_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let socket_path = if trimmed.eq_ignore_ascii_case("auto") {
+        let app_name = crate::discovery::current_app_name();
+        crate::discovery::default_auto_socket_path(&app_name).ok()?
+    } else {
+        PathBuf::from(socket)
+    };
+    let mut config = ServerConfig::new(socket_path);
+    if let Some(method) = method {
+        if !method.is_empty() {
+            config = config.method(method);
+        }
+    }
+    let bg = background.as_deref().map(is_truthy).unwrap_or(false);
+    Some((config, bg))
+}
+
+#[cfg_attr(not(all(target_os = "macos", feature = "gpui")), allow(dead_code))]
+fn env_server_config_from_env() -> Option<(ServerConfig, bool)> {
+    let mut socket = std::env::var_os("GPUI_PILOT_SOCKET");
+    let has_explicit_socket = socket
+        .as_ref()
+        .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    if !has_explicit_socket
+        && std::env::var("GPUI_PILOT")
+            .ok()
+            .is_some_and(|v| is_truthy(&v))
+    {
+        socket = Some(std::ffi::OsString::from("auto"));
+    }
+    env_server_config(
+        socket,
+        std::env::var("GPUI_PILOT_METHOD").ok(),
+        std::env::var("GPUI_PILOT_BACKGROUND").ok(),
+    )
+}
+
 /// Callback invoked when a client sends a reply for a JSON-RPC request.
 pub type RpcResponder = Box<dyn FnOnce(Result<Value, PilotError>) + Send + 'static>;
 
@@ -64,20 +124,46 @@ fn ensure_private_parent(socket_path: &Path) -> Result<(), PilotError> {
     Ok(())
 }
 
-fn clear_stale_socket(socket_path: &Path) -> Result<(), PilotError> {
-    if socket_path.exists() {
-        if UnixStream::connect(socket_path).is_ok() {
+/// Only remove a stale socket owned by this user. A typo in a caller's
+/// path must never turn an existing file or symlink into a socket.
+fn clear_stale_socket(path: &Path) -> Result<(), PilotError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
             return Err(PilotError::failed(format!(
-                "socket already in use: {}",
-                socket_path.display()
-            )));
+                "inspect {}: {e}",
+                path.display()
+            )))
         }
-        fs::remove_file(socket_path).map_err(|e| {
-            PilotError::failed(format!(
-                "remove stale socket {}: {e}",
-                socket_path.display()
-            ))
-        })?;
+    };
+    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(PilotError::failed(format!(
+            "refusing to replace {}",
+            path.display()
+        )));
+    }
+    match UnixStream::connect(path) {
+        Ok(_) => Err(PilotError::failed(format!(
+            "socket already in use: {}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            remove_socket(path, (meta.dev(), meta.ino())).map_err(|e| {
+                PilotError::failed(format!("remove stale socket {}: {e}", path.display()))
+            })
+        }
+        Err(e) => Err(PilotError::failed(format!(
+            "check socket {}: {e}",
+            path.display()
+        ))),
+    }
+}
+
+fn remove_socket(path: &Path, identity: (u64, u64)) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_socket() && (meta.dev(), meta.ino()) == identity {
+        fs::remove_file(path)?;
     }
     Ok(())
 }
@@ -249,8 +335,10 @@ fn serve_connection(
 /// Cross-platform Unix domain socket JSON-RPC server with same-UID peer verification.
 pub struct UnixRpcServer {
     socket_path: PathBuf,
+    socket_identity: (u64, u64),
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    _registration: Option<crate::discovery::RegistrationGuard>,
 }
 
 impl UnixRpcServer {
@@ -276,6 +364,9 @@ impl UnixRpcServer {
         let listener = UnixListener::bind(&config.socket_path).map_err(|e| {
             PilotError::failed(format!("bind {}: {e}", config.socket_path.display()))
         })?;
+        let metadata = fs::symlink_metadata(&config.socket_path)
+            .map_err(|e| PilotError::failed(format!("inspect bound socket: {e}")))?;
+        let socket_identity = (metadata.dev(), metadata.ino());
         fs::set_permissions(&config.socket_path, fs::Permissions::from_mode(0o600)).map_err(
             |e| PilotError::failed(format!("chmod {}: {e}", config.socket_path.display())),
         )?;
@@ -287,6 +378,8 @@ impl UnixRpcServer {
         let shutdown_bg = Arc::clone(&shutdown);
         let config_arc = Arc::new(config);
         let socket_path = config_arc.socket_path.clone();
+        let registration =
+            crate::discovery::register_instance(&socket_path, &config_arc.method, None).ok();
         let handler_arc = Arc::new(handler);
 
         let accept_thread = thread::Builder::new()
@@ -332,8 +425,10 @@ impl UnixRpcServer {
 
         Ok(Self {
             socket_path,
+            socket_identity,
             shutdown,
             accept_thread: Some(accept_thread),
+            _registration: registration,
         })
     }
 
@@ -344,10 +439,11 @@ impl UnixRpcServer {
     /// Stop accepting new connections, join the accept thread, and remove the socket file.
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        self._registration.take();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
+            let _ = remove_socket(&self.socket_path, self.socket_identity);
         }
-        let _ = fs::remove_file(&self.socket_path);
     }
 }
 
@@ -406,6 +502,15 @@ mod gpui_server {
             }
         }
 
+        pub fn from_env() -> Option<Self> {
+            let (config, background_mode) = env_server_config_from_env()?;
+            Some(Self {
+                config,
+                install_prompt: true,
+                background_mode,
+            })
+        }
+
         pub fn method(mut self, method: impl Into<String>) -> Self {
             self.config.method = method.into();
             self
@@ -429,7 +534,9 @@ mod gpui_server {
             if self.install_prompt {
                 install_prompt_builder(cx);
             }
-            let _ = self.background_mode;
+            if self.background_mode {
+                cx.begin_background_ui_review();
+            }
 
             let (tx, rx) = std::sync::mpsc::channel::<ScopedRequest>();
             let server = UnixRpcServer::bind_scoped(self.config, move |message| {
@@ -495,6 +602,28 @@ mod gpui_server {
             cx: &mut gpui::App,
         ) -> Result<PilotServerHandle, PilotError> {
             Self::start(socket_path, SimpleHost, cx)
+        }
+
+        pub fn start_from_env(cx: &mut gpui::App) -> Result<Option<PilotServerHandle>, PilotError> {
+            Self::start_from_env_with(SimpleHost, cx)
+        }
+
+        pub fn start_from_env_with<H: UiReviewHost>(
+            host: H,
+            cx: &mut gpui::App,
+        ) -> Result<Option<PilotServerHandle>, PilotError> {
+            #[cfg(debug_assertions)]
+            {
+                let Some(builder) = PilotServerBuilder::from_env() else {
+                    return Ok(None);
+                };
+                builder.start(host, cx).map(Some)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                let _ = (host, cx);
+                Ok(None)
+            }
         }
     }
 }

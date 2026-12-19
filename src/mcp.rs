@@ -1,6 +1,9 @@
 //! Stdio MCP JSON-RPC 2.0 protocol framing and tool definitions for `gpui-pilot --mcp`.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
 
 #[cfg(unix)]
 use crate::client::{LazySession, Session};
@@ -42,7 +45,12 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object", "additionalProperties": false,
                 "properties": {
                     "since": {"type": "integer", "minimum": 1},
-                    "timeout": {"type":"number", "exclusiveMinimum": 0, "maximum": 60}
+                    "timeout": {"type":"number", "exclusiveMinimum": 0, "maximum": 60},
+                    "format": {
+                        "type": "string",
+                        "enum": ["compact", "json"],
+                        "description": "Output format: 'json' (default) or 'compact' high-signal tree preserving value, hit, clickable, toggled, focused, disabled, expanded."
+                    }
                 }
             }
         }),
@@ -226,9 +234,200 @@ fn rpc_err(id: Value, code: i64, message: impl Into<String>) -> Value {
     })
 }
 
+fn format_header_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "-".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+fn node_ref_key(node: &Value) -> Option<&str> {
+    node.get("ref")
+        .or_else(|| node.get("key"))
+        .and_then(Value::as_str)
+}
+
+fn format_compact_node(node: &Value) -> String {
+    let ref_str = node_ref_key(node).unwrap_or("-");
+    let role = node.get("role").and_then(Value::as_str).unwrap_or("Node");
+    let mut line = format!("[{ref_str}] {role}");
+    if let Some(id) = node
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        line.push('#');
+        line.push_str(id);
+    }
+    if let Some(name) = node
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        line.push_str(&format!(" {name:?}"));
+    }
+    if let Some(value) = node.get("value") {
+        match value {
+            Value::Null => {}
+            Value::String(s) => line.push_str(&format!(" val={s:?}")),
+            other => line.push_str(&format!(" val={other}")),
+        }
+    }
+    let mut flags: Vec<String> = Vec::new();
+    for flag in ["focused", "selected", "disabled"] {
+        if node.get(flag).and_then(Value::as_bool) == Some(true) {
+            flags.push(flag.to_owned());
+        }
+    }
+    if let Some(expanded) = node.get("expanded").and_then(Value::as_bool) {
+        if expanded {
+            flags.push("expanded".to_owned());
+        } else {
+            flags.push("expanded=false".to_owned());
+        }
+    }
+    if let Some(toggled) = node.get("toggled") {
+        match toggled {
+            Value::Null => {}
+            Value::String(s) if !s.is_empty() => flags.push(format!("toggled={s}")),
+            Value::String(_) => {}
+            Value::Bool(b) => flags.push(format!("toggled={b}")),
+            other => flags.push(format!("toggled={other}")),
+        }
+    }
+    if node.get("clickable").and_then(Value::as_bool) == Some(true) {
+        flags.push("clickable".to_owned());
+    }
+    if let Some(hit) = node.get("hit").and_then(Value::as_bool) {
+        if !hit {
+            flags.push("hit=false".to_owned());
+        }
+    }
+    if !flags.is_empty() {
+        line.push_str(&format!(" [{}]", flags.join(", ")));
+    }
+    line
+}
+
+fn append_compact_subtree(
+    id: &str,
+    depth: usize,
+    by_ref: &HashMap<&str, &Value>,
+    visited: &mut HashSet<String>,
+    lines: &mut Vec<String>,
+) {
+    if !visited.insert(id.to_owned()) {
+        return;
+    }
+    let Some(node) = by_ref.get(id) else {
+        return;
+    };
+    lines.push(format!("{}{}", "  ".repeat(depth), format_compact_node(node)));
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            if let Some(child_id) = child.as_str() {
+                append_compact_subtree(child_id, depth + 1, by_ref, visited, lines);
+            }
+        }
+    }
+}
+
+/// Format a UI snapshot response as a compact, high-signal indented tree preserving
+/// all interaction-critical state (`value`, `hit`, `clickable`, `toggled`, `focused`,
+/// `selected`, `disabled`, `expanded`).
+pub fn format_compact_snapshot(val: &Value) -> String {
+    let mut header = vec![
+        format!(
+            "window={}",
+            val.get("window")
+                .map(format_header_value)
+                .unwrap_or_else(|| "-".to_owned())
+        ),
+        format!(
+            "layer={}",
+            val.get("layer")
+                .map(format_header_value)
+                .unwrap_or_else(|| "-".to_owned())
+        ),
+        format!(
+            "focus={}",
+            val.get("focus")
+                .map(format_header_value)
+                .unwrap_or_else(|| "-".to_owned())
+        ),
+        format!(
+            "rev={}",
+            val.get("revision")
+                .map(format_header_value)
+                .unwrap_or_else(|| "-".to_owned())
+        ),
+    ];
+    if let Some(changed) = val.get("changed").and_then(Value::as_bool) {
+        header.push(format!("changed={changed}"));
+    }
+    if let Some(state) = val
+        .get("state")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    {
+        if let Ok(state_json) = serde_json::to_string(state) {
+            header.push(format!("state={state_json}"));
+        }
+    }
+
+    let mut lines = vec![header.join(" ")];
+    let nodes = val
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut by_ref: HashMap<&str, &Value> = HashMap::with_capacity(nodes.len());
+    let mut referenced: HashSet<&str> = HashSet::new();
+    for node in nodes {
+        if let Some(id) = node_ref_key(node) {
+            by_ref.entry(id).or_insert(node);
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            for child in children.iter().filter_map(Value::as_str) {
+                referenced.insert(child);
+            }
+        }
+    }
+
+    let mut visited: HashSet<String> = HashSet::with_capacity(nodes.len());
+    for node in nodes {
+        if let Some(id) = node_ref_key(node) {
+            if !referenced.contains(id) {
+                append_compact_subtree(id, 0, &by_ref, &mut visited, &mut lines);
+            }
+        } else {
+            lines.push(format_compact_node(node));
+        }
+    }
+    // Preserve any unvisited nodes (e.g. cycles or orphan refs) in original order.
+    for node in nodes {
+        if let Some(id) = node_ref_key(node) {
+            if !visited.contains(id) {
+                append_compact_subtree(id, 0, &by_ref, &mut visited, &mut lines);
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
 /// Handle a single MCP JSON-RPC 2.0 request using a caller-supplied command executor.
 /// Returns `None` for notifications.
-pub fn handle_message_with<F>(msg: Value, mut exec: F) -> Option<Value>
+pub fn handle_message_with<F>(msg: Value, exec: F) -> Option<Value>
+where
+    F: FnMut(Value) -> Value,
+{
+    handle_message_with_out_dir(msg, None, exec)
+}
+
+fn handle_message_with_out_dir<F>(msg: Value, out_dir: Option<&Path>, mut exec: F) -> Option<Value>
 where
     F: FnMut(Value) -> Value,
 {
@@ -272,14 +471,77 @@ where
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            let mut snapshot_format = "json";
+            if let Some(fmt_val) = cmd.remove("format") {
+                if op == "snapshot" {
+                    match fmt_val.as_str() {
+                        Some("compact") => snapshot_format = "compact",
+                        Some("json") => snapshot_format = "json",
+                        _ => {
+                            let err = json!({
+                                "ok": false,
+                                "code": "bad_request",
+                                "error": "format must be 'compact' or 'json'"
+                            });
+                            return Some(rpc_ok(
+                                id,
+                                json!({
+                                    "content": [{ "type": "text", "text": err.to_string() }],
+                                    "isError": true,
+                                }),
+                            ));
+                        }
+                    }
+                } else {
+                    cmd.insert("format".to_owned(), fmt_val);
+                }
+            }
             cmd.insert("op".to_owned(), Value::String(op.to_owned()));
-            let out = exec(Value::Object(cmd));
+            let mut out = exec(Value::Object(cmd));
             let is_error = out.get("ok").and_then(Value::as_bool) != Some(true);
-            let text = serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_owned());
+
+            let mut image_block = None;
+            if op == "screenshot" && !is_error {
+                if let (Some(dir), Some(filename)) = (
+                    out_dir,
+                    out.get("screenshot").and_then(Value::as_str),
+                ) {
+                    if !filename.is_empty()
+                        && Path::new(filename)
+                            .components()
+                            .all(|c| matches!(c, Component::Normal(_)))
+                    {
+                        let full_path = dir.join(filename);
+                        if let Ok(bytes) = std::fs::read(&full_path) {
+                            if let Some(obj) = out.as_object_mut() {
+                                obj.entry("screenshot_path".to_owned()).or_insert_with(|| {
+                                    Value::String(full_path.display().to_string())
+                                });
+                            }
+                            let b64 = STANDARD.encode(&bytes);
+                            image_block = Some(json!({
+                                "type": "image",
+                                "data": b64,
+                                "mimeType": "image/png",
+                            }));
+                        }
+                    }
+                }
+            }
+
+            let text = if op == "snapshot" && !is_error && snapshot_format == "compact" {
+                format_compact_snapshot(&out)
+            } else {
+                serde_json::to_string(&out).unwrap_or_else(|_| "{}".to_owned())
+            };
+            let mut content = vec![json!({ "type": "text", "text": text })];
+            if let Some(img) = image_block {
+                content.push(img);
+            }
             Some(rpc_ok(
                 id,
                 json!({
-                    "content": [{ "type": "text", "text": text }],
+                    "content": content,
                     "isError": is_error,
                 }),
             ))
@@ -298,7 +560,8 @@ pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<V
         }
         return None;
     }
-    handle_message_with(msg, |cmd| {
+    let out_dir = session.as_ref().map(|s| s.out_dir().to_path_buf());
+    handle_message_with_out_dir(msg, out_dir.as_deref(), |cmd| {
         session
             .as_mut()
             .expect("session checked for tools/call")
@@ -310,7 +573,8 @@ pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<V
 /// Connection failures are reported in `tools/call` with `isError: true` so the server stays alive.
 #[cfg(unix)]
 pub fn handle_message_lazy(msg: Value, lazy: &mut LazySession) -> Option<Value> {
-    handle_message_with(msg, |cmd| lazy.request(cmd))
+    let out_dir = lazy.out_dir().to_path_buf();
+    handle_message_with_out_dir(msg, Some(out_dir.as_path()), |cmd| lazy.request(cmd))
 }
 
 #[cfg(test)]
