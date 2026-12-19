@@ -12,6 +12,7 @@ body{font:15px/1.48 system-ui,sans-serif;color:var(--ink);background:var(--bg);m
 header{padding:22px 0 14px;position:sticky;top:0;background:var(--bg);z-index:1}
 h1{font-size:24px;letter-spacing:-.6px;margin:0}
 p{color:var(--muted);font-size:13px}
+.legend{margin:10px 0 0;padding-top:8px;border-top:1px solid var(--line);font-size:12px}
 nav{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 input[type=search]{border-radius:9px;border:1px solid var(--line);padding:9px 12px;background:var(--card);font-size:14px;flex:1;min-width:150px}
 a{color:var(--pilot)}
@@ -30,6 +31,7 @@ span{overflow-wrap:anywhere}aside{color:var(--platform);padding:8px}
 <h1>GPUI Pilot · Timeline</h1>
 <p>Times are relative to subscription. Expand an event for the full diff. “After” gives the preceding input, without implying causality. Reload for new events.</p>
 <nav><input type="search" placeholder="Filter by action, control or source" aria-label="Filter events"><label><input type="checkbox" id="inputs"> Inputs only</label><label><input type="checkbox" id="rejected"> Rejected only</label><output></output><a href="timeline.jsonl">JSONL</a></nav>
+<p class="legend">+ added · − removed · ~ changed · after #N = happened after input event N (ordering only, not causation)</p>
 </header>
 <script>
 document.addEventListener('DOMContentLoaded',()=>{

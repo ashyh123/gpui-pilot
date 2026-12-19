@@ -86,6 +86,18 @@ impl TimelineReader {
     }
 }
 
+const TIMELINE_LEGEND: &str =
+    "+ added · − removed · ~ changed · after #N = happened after input event N (ordering only, not causation)";
+const TIMELINE_HTML: &str = include_str!("timeline.html");
+
+fn write_headers(md: &mut impl Write, html: &mut impl Write) -> io::Result<()> {
+    html.write_all(TIMELINE_HTML.as_bytes())?;
+    writeln!(
+        md,
+        "# GPUI Pilot timeline\n\nTimes are relative to subscription. Input references indicate order only. See [events](timeline.jsonl) for field changes.\n\n{TIMELINE_LEGEND}\n\n| # | ms | Source | Event | Details | After input |\n|---:|---:|---|---|---|---:|"
+    )
+}
+
 fn log_error(e: io::Error) -> PilotError {
     PilotError::failed(format!(
         "Timeline output (use a fresh --out directory): {e}"
@@ -115,9 +127,7 @@ pub fn follow(
     let mut journal = create("timeline.jsonl")?;
     let mut md = create("timeline.md")?;
     let mut html = create("timeline.html")?;
-    html.write_all(include_bytes!("timeline.html"))
-        .map_err(log_error)?;
-    writeln!(md,"# GPUI Pilot timeline\n\nTimes are relative to subscription. Input references indicate order only. See [events](timeline.jsonl) for field changes.\n\n| # | ms | Source | Event | Details | After input |\n|---:|---:|---|---|---|---:|").map_err(log_error)?;
+    write_headers(&mut md, &mut html).map_err(log_error)?;
     let mut stdout = io::stdout().lock();
     let mut events = first;
     loop {
@@ -262,5 +272,29 @@ mod tests {
         assert!(md.contains("submit-btn"), "md={md}");
         assert!(html.contains(r#"class="pilot rejected""#), "html={html}");
         assert!(html.contains("REJECTED (stale_ref)"), "html={html}");
+    }
+
+    #[test]
+    fn write_headers_includes_legend_in_markdown_and_html() {
+        let mut md = Vec::new();
+        let mut html = Vec::new();
+        write_headers(&mut md, &mut html).unwrap();
+        let md = String::from_utf8(md).unwrap();
+        let html = String::from_utf8(html).unwrap();
+
+        let legend_pos = md
+            .find(TIMELINE_LEGEND)
+            .expect("timeline.md missing legend");
+        let table_pos = md
+            .find("| # | ms | Source | Event | Details | After input |")
+            .expect("timeline.md missing table header");
+        assert!(
+            legend_pos < table_pos,
+            "legend must appear before markdown table:\n{md}"
+        );
+        assert!(
+            html.contains(TIMELINE_LEGEND),
+            "timeline.html missing legend:\n{html}"
+        );
     }
 }
