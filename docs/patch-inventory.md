@@ -173,6 +173,7 @@ If optimizing for **narrowest scope, highest integration payoff, and minimal dis
    - **Scope**: ~5 lines in `src/window.rs`, no new fields on `App` or `Window`, no changes to `div.rs`, `view.rs`, or `a11y.rs`.
    - **Disabled overhead**: Literally zero (no fields, no runtime branches on hot paths).
    - **Payoff**: Removes the need to expose `platform_window` or fake keystrokes for Unicode/IME text entry in GPUI tests and external automation tools.
+   - **Upstream PR kit**: [`patches/upstream/README.md`](../patches/upstream/README.md) · [`0001-window-dispatch-text-input.patch`](../patches/upstream/0001-window-dispatch-text-input.patch)
 
 2. **Second PR (highest automation payoff): Local-only `A11y` inspection + `a11y_frame` (Hooks 2 + 3)**
    - **Scope**: `src/window.rs`, `src/window/a11y.rs`, `src/window/a11y/debug.rs`, and 2 lines in `src/view.rs`.

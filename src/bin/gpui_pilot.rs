@@ -1596,6 +1596,11 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
         Subcommand::Windows => println!("{}", format_windows_table(val)),
         Subcommand::Snapshot => {
             println!("{}", format_snapshot_tree(val));
+            if val.get("focus_state").and_then(Value::as_str) == Some("non_a11y_handle") {
+                eprintln!(
+                    "hint: window focus rests on a GPUI FocusHandle without an accessibility role (not lost focus)"
+                );
+            }
             if let Some(nodes) = val.get("nodes").and_then(Value::as_array) {
                 print_snapshot_id_hints(nodes);
             }

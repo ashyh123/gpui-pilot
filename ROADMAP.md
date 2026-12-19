@@ -30,13 +30,13 @@ At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c
 - [x] Upgrade ambiguous-locator failures (`Expected one visible target, found N`) with candidate details and `within` disambiguation hints so Agents self-correct in one turn.
 - [x] Remove manual `GPUI_PILOT_SOCKET` copy-paste via private local instance discovery and seamless reconnect across rebuild/restart (`LazySession`).
 - [x] Ship plug-and-play IDE / Coding Agent `.mcp.json` templates ([docs/ide-mcp.md](docs/ide-mcp.md)) and a concise official Agent Skill ([skills/gpui-pilot/SKILL.md](skills/gpui-pilot/SKILL.md)) covering setup, build-restart-verify loop, thin-primitive focus/a11y/narrow-viewport review, and known-failure anti-false-positive checks.
-- [ ] Run unaided setup and real Coding Agent loop trials across external apps (including at least one plain GPUI app without GPUI Kit, plus a controlled 4-way verification of the `zedis` modal focus case before filing externally), tracking setup time, build wait, retries, and repeat use on subsequent UI edits.
+- [ ] Run unaided setup and real Coding Agent loop trials across external apps (including at least one plain GPUI app without GPUI Kit; controlled 4-way verification of the `zedis` modal focus case is complete in [docs/zedis-focus-verification.md](docs/zedis-focus-verification.md)), tracking setup time, build wait, retries, and repeat use on subsequent UI edits.
 
 ## 3. Keep thinning the GPUI patch
 
 - [x] Map every patch hook to tests, disabled-path overhead, and candidate upstream GPUI APIs ([docs/patch-inventory.md](docs/patch-inventory.md)).
-- [ ] Extend `scripts/prepare-gpui.py --check` to verify the resolved Cargo graph (`cargo tree`) alongside manifests, and document practical `git apply --3way` steps for `gpui-pre`, forks, and vendored GPUI.
-- [ ] Submit the narrowest zero-overhead upstream GPUI PR first (`Window::dispatch_text_input`, ~5 lines), then local-only A11y frame inspection; remove each hook once a supported GPUI release provides equivalent behavior.
+- [x] Extend `scripts/prepare-gpui.py --check` to verify the resolved Cargo graph (`cargo tree`) alongside manifests, and document practical `git apply --3way` steps for `gpui-pre`, forks, and vendored GPUI ([docs/embedding.md](docs/embedding.md#patching-gpui-pre-forks-or-vendored-gpui)).
+- [ ] Submit the narrowest zero-overhead upstream GPUI PR first (`Window::dispatch_text_input`, submitted as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841); kit in [patches/upstream/README.md](patches/upstream/README.md)), then local-only A11y frame inspection; remove each hook once a supported GPUI release provides equivalent behavior.
 
 ## Deferred until real usage demands it
 

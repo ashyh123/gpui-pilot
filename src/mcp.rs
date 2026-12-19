@@ -366,6 +366,9 @@ pub fn format_compact_snapshot(val: &Value) -> String {
     if let Some(changed) = val.get("changed").and_then(Value::as_bool) {
         header.push(format!("changed={changed}"));
     }
+    if let Some(focus_state) = val.get("focus_state").and_then(Value::as_str) {
+        header.push(format!("focus_state={focus_state}"));
+    }
     if let Some(state) = val
         .get("state")
         .and_then(Value::as_object)

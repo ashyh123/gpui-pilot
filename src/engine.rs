@@ -319,6 +319,7 @@ fn observe_surface<H: UiReviewHost>(
     let mut overlay_layer = None;
     let mut nodes = Vec::new();
     let mut focus = "control";
+    let mut focus_state = "none";
     let mut frames = Vec::new();
 
     for handle in
@@ -343,6 +344,13 @@ fn observe_surface<H: UiReviewHost>(
                     }
                     if is_input {
                         focus = host.focus_kind(&view, window, cx);
+                        focus_state = if focused.is_some() {
+                            "a11y_node"
+                        } else if window.focused(cx).is_some() {
+                            "non_a11y_handle"
+                        } else {
+                            "none"
+                        };
                         for (id, node) in &tree.nodes {
                             if let Some((value, _)) = control(window, *id, node, focused, &context)
                             {
@@ -389,6 +397,7 @@ fn observe_surface<H: UiReviewHost>(
             "layer": layer,
             "frame": frames.last(),
             "focus": focus,
+            "focus_state": focus_state,
             "nodes": nodes,
             "state": surface.state,
         }),
