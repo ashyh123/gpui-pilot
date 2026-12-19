@@ -864,6 +864,10 @@ impl Session {
         self.out_dir.join("report.md")
     }
 
+    pub fn out_dir(&self) -> &std::path::Path {
+        &self.out_dir
+    }
+
     pub fn record_batch_error(
         &mut self,
         code: &str,
@@ -1108,6 +1112,10 @@ impl LazySession {
             }
         }
         self.session.as_mut().unwrap().request(command)
+    }
+
+    pub fn out_dir(&self) -> &std::path::Path {
+        &self.out_dir
     }
 }
 
