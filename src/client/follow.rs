@@ -143,9 +143,13 @@ fn summary(row: &Value) -> String {
     }
     let mut parts = Vec::new();
     for key in ["action", "button", "key", "target", "layer"] {
-        if let Some(s) = data[key].as_str() {
+        if let Some(s) = data[key].as_str().filter(|s| !s.is_empty()) {
             parts.push(s.to_owned());
         }
+    }
+    if data["rejected"] == true {
+        let reason = data["reason"].as_str().unwrap_or("unknown");
+        parts.push(format!("REJECTED ({reason})"));
     }
     if let Some(f) = data["focused"].as_str() {
         parts.push(format!("focus {f}"));
@@ -215,9 +219,48 @@ fn render_row(md: &mut impl Write, html: &mut impl Write, row: &Value) -> io::Re
     } else {
         format!(" <small>after #{after}</small>")
     };
+    let class = if row["data"]["rejected"] == true {
+        format!("{source} rejected")
+    } else {
+        source.to_owned()
+    };
     let raw = escape(&serde_json::to_string_pretty(row)?);
     writeln!(
         html,
-        r#"<details id="e{seq}" class="{source}"><summary><small>#{seq}</small><time>{ms:.1} ms</time><strong>{source}</strong><span>{text}{link}</span></summary><pre>{raw}</pre></details>"#
+        r#"<details id="e{seq}" class="{class}"><summary><small>#{seq}</small><time>{ms:.1} ms</time><strong>{source}</strong><span>{text}{link}</span></summary><pre>{raw}</pre></details>"#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_row_marks_rejected_pilot_event_in_markdown_and_html() {
+        let row = json!({
+            "seq": 3,
+            "t_us": 42_500,
+            "window": 1,
+            "surface": 1,
+            "kind": "input",
+            "source": "pilot",
+            "data": {
+                "action": "click",
+                "target": "submit-btn",
+                "rejected": true,
+                "reason": "stale_ref"
+            }
+        });
+        let mut md = Vec::new();
+        let mut html = Vec::new();
+        render_row(&mut md, &mut html, &row).unwrap();
+        let md = String::from_utf8(md).unwrap();
+        let html = String::from_utf8(html).unwrap();
+
+        assert!(md.contains("REJECTED (stale_ref)"), "md={md}");
+        assert!(md.contains("| 3 | 42.5 | pilot | input |"), "md={md}");
+        assert!(md.contains("submit-btn"), "md={md}");
+        assert!(html.contains(r#"class="pilot rejected""#), "html={html}");
+        assert!(html.contains("REJECTED (stale_ref)"), "html={html}");
+    }
 }

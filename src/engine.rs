@@ -10,10 +10,26 @@ use serde_json::{json, Value};
 
 use crate::compositor::{encode, CapturedLayer};
 use crate::host::{HostSurface, UiReviewHost};
-use crate::protocol::{token, Operation, PilotError};
+use crate::protocol::{token, ActionGuard, Operation, PilotError};
 
 type Result<T> = std::result::Result<T, PilotError>;
 type Position = Point<Pixels>;
+
+fn op_name(op: &Operation) -> &'static str {
+    match op {
+        Operation::ListWindows {} => "list_windows",
+        Operation::Observe { .. } => "observe",
+        Operation::Press { .. } => "press",
+        Operation::Type { .. } => "type",
+        Operation::Hover {} => "hover",
+        Operation::Click { right: true, .. } => "right_click",
+        Operation::Click { double: true, .. } => "double_click",
+        Operation::Click { .. } => "click",
+        Operation::Drag { .. } => "drag",
+        Operation::Scroll { .. } => "scroll",
+        Operation::Resize { .. } => "resize",
+    }
+}
 
 fn stale() -> PilotError {
     PilotError::stale_ref("Window, focus or control changed. Observe again.")
@@ -156,19 +172,23 @@ pub fn act(
     w: &mut Window,
     cx: &mut App,
     op: Operation,
-    guard: &Value,
+    guard: &ActionGuard,
     context: &Value,
 ) -> Result<Value> {
-    let (tree, focus, frame) = w.ui_review_frame().ok_or_else(stale)?;
-    let expected = guard["token"].as_str().ok_or_else(stale)?;
-    let (node, position) = tree
-        .nodes
-        .iter()
-        .find_map(|(key, n)| {
-            let (val, pos) = control(w, *key, n, focus, context)?;
-            (val["token"] == expected).then_some((val, pos))
-        })
-        .ok_or_else(stale)?;
+    let action = op_name(&op);
+    let reject = |w: &mut Window, cx: &mut App| {
+        crate::timeline::pilot_rejected(w, cx, action, guard.id.as_deref(), "stale_ref");
+        stale()
+    };
+    let Some((tree, focus, frame)) = w.ui_review_frame() else {
+        return Err(reject(w, cx));
+    };
+    let Some((node, position)) = tree.nodes.iter().find_map(|(key, n)| {
+        let (val, pos) = control(w, *key, n, focus, context)?;
+        (val["token"] == guard.token.as_str()).then_some((val, pos))
+    }) else {
+        return Err(reject(w, cx));
+    };
     let position =
         || position.ok_or_else(|| PilotError::bad_request("Control has no exposed hit target"));
     match op {
@@ -258,15 +278,6 @@ pub fn act(
                 Some(end)
             } else {
                 None
-            };
-            let action = if end.is_some() {
-                "drag"
-            } else if button == MouseButton::Right {
-                "right_click"
-            } else if count == 2 {
-                "double_click"
-            } else {
-                "click"
             };
             crate::timeline::pilot(w, cx, &node, action, None);
             mouse_move(w, cx, p, false);
@@ -412,10 +423,7 @@ where
     H: UiReviewHost,
     F: FnOnce(Result<Value>) + Send + 'static,
 {
-    let guard = params
-        .as_object_mut()
-        .and_then(|map| map.remove("guard"))
-        .unwrap_or_default();
+    let guard_raw = params.as_object_mut().and_then(|map| map.remove("guard"));
     let target_window = match params.as_object_mut().and_then(|map| map.remove("window")) {
         None | Some(Value::Null) => None,
         Some(v) => match v.as_u64() {
@@ -473,13 +481,29 @@ where
         return;
     }
 
+    let guard: ActionGuard = match guard_raw {
+        Some(value) => match serde_json::from_value(value) {
+            Ok(guard) => guard,
+            Err(e) => {
+                respond(Err(PilotError::bad_request(format!("Invalid guard: {e}"))));
+                return;
+            }
+        },
+        None => {
+            respond(Err(PilotError::bad_request("Missing guard")));
+            return;
+        }
+    };
     let input = surface
         .overlay
         .as_ref()
         .map_or(surface.primary, |ov| ov.window);
-    if guard["surface"] != input.window_id().as_u64()
+    if guard.surface != input.window_id().as_u64()
         || (matches!(op, Operation::Resize { .. }) && surface.primary != input)
     {
+        let _ = input.update(cx, |_, w, cx| {
+            crate::timeline::pilot_rejected(w, cx, op_name(&op), guard.id.as_deref(), "stale_ref");
+        });
         respond(Err(stale()));
         return;
     }

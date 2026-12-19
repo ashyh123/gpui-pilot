@@ -479,10 +479,17 @@ impl Session {
         if args.contains_key("guard") {
             return Err(PilotError::bad_request("Guard is internal"));
         }
-        let guard = json!({
+        let mut guard = json!({
             "surface": before["surface"],
             "token": raw_node["token"],
         });
+        if let Some(id) = raw_node
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            guard["id"] = Value::String(id.to_owned());
+        }
         let mut payload = args;
         payload.insert("op".to_owned(), Value::String(op.to_owned()));
         // Reject malformed input before entering the uncertain dispatch phase.

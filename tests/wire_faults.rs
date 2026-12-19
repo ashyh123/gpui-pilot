@@ -996,3 +996,68 @@ fn timeline_is_pinned_handles_gaps_and_rejects_unannounced_sequence_or_window_ch
         server.join().unwrap();
     }
 }
+
+#[test]
+fn stale_ref_action_sends_guard_id_and_reports_rejected_outcome() {
+    assert!(common::validate_ui_operation(&json!({
+        "op": "click",
+        "guard": { "surface": 3, "token": "private-token", "id": "submit-btn" }
+    }))
+    .is_ok());
+    assert!(common::validate_ui_operation(&json!({
+        "op": "click",
+        "guard": { "surface": 3, "token": "private-token" }
+    }))
+    .is_ok());
+    assert!(common::validate_ui_operation(&json!({
+        "op": "click",
+        "guard": { "surface": 3, "token": "private-token", "id": "submit-btn", "extra": 1 }
+    }))
+    .is_err());
+
+    let host = Host::new();
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let server = thread::spawn(move || {
+        let mut peer = host.handshake();
+        let mut saw_click = false;
+        loop {
+            let mut line = String::new();
+            if peer.0.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert!(common::validate_ui_operation(&request["params"]).is_ok());
+            match request["params"]["op"].as_str().unwrap() {
+                "click" => {
+                    assert!(!saw_click, "click must not be retried");
+                    saw_click = true;
+                    assert_eq!(request["params"]["guard"]["id"], "root");
+                    let reply = json!({
+                        "id": request["id"],
+                        "error": { "code": "stale_ref", "message": "Window, focus or control changed. Observe again." }
+                    });
+                    writeln!(peer.0.get_mut(), "{reply}").unwrap();
+                }
+                "observe" => {
+                    let mut view = frame();
+                    if request["params"]["capture"] == true {
+                        view["png"] = json!("iVBORw0KGgo=");
+                    }
+                    peer.reply(&request, view);
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        }
+        assert!(saw_click);
+    });
+
+    let snap = session.request(json!({"op":"snapshot"}));
+    assert_eq!(snap["ok"], true);
+    let target_ref = snap["nodes"][0]["ref"].clone();
+    let res = session.request(json!({"op":"click", "target": target_ref}));
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["code"], "stale_ref");
+    assert_eq!(res["outcome"], "rejected");
+    drop(session);
+    server.join().unwrap();
+}

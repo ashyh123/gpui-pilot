@@ -57,6 +57,15 @@ impl fmt::Display for PilotError {
 
 impl std::error::Error for PilotError {}
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionGuard {
+    pub surface: u64,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -1239,5 +1248,36 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(nested_err.code, code::BAD_REQUEST);
+    }
+
+    #[test]
+    fn action_guard_accepts_optional_id_and_rejects_unknown_fields() {
+        let minimal: ActionGuard = serde_json::from_value(json!({
+            "surface": 7,
+            "token": "abc"
+        }))
+        .unwrap();
+        assert_eq!(minimal.id, None);
+        assert!(serde_json::to_value(&minimal).unwrap().get("id").is_none());
+
+        let with_id: ActionGuard = serde_json::from_value(json!({
+            "surface": 7,
+            "token": "abc",
+            "id": "submit-btn"
+        }))
+        .unwrap();
+        assert_eq!(with_id.id.as_deref(), Some("submit-btn"));
+
+        for invalid in [
+            json!({ "surface": 7, "token": "abc", "extra": true }),
+            json!({ "surface": 7, "token": "abc", "state": {} }),
+            json!({ "surface": 7 }),
+            json!({ "token": "abc" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ActionGuard>(invalid.clone()).is_err(),
+                "expected error for {invalid}"
+            );
+        }
     }
 }
