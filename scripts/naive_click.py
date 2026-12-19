@@ -13,6 +13,7 @@ Requirements:
 
 import ctypes
 import ctypes.util
+import os
 import sys
 import time
 
@@ -66,9 +67,10 @@ def post_mouse_event(cg, event_type, point):
 def click_at(x: float, y: float) -> int:
     cg, app = load_frameworks()
     if not app.AXIsProcessTrusted():
+        terminal = os.environ.get("TERM_PROGRAM", "").strip() or "your terminal"
         print(
             "error: Accessibility permission is required to post CGEvent mouse clicks.\n"
-            "Enable your terminal in: System Settings › Privacy & Security › Accessibility\n"
+            f"Enable {terminal} in: System Settings › Privacy & Security › Accessibility\n"
             "and ensure the target window is visible (do not pass --background).",
             file=sys.stderr,
         )

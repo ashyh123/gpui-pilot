@@ -32,7 +32,7 @@ cd gpui-pilot
 
 The first run downloads dependencies, verifies the GPUI 0.3.0 archive, and applies the [small patch](patches/gpui-0.3.0.patch) inside `target/`. It leaves your Cargo registry and other checkouts untouched.
 
-> **Act 1 posts a real macOS mouse click.** It needs a visible demo window and Accessibility permission for your terminal (System Settings › Privacy & Security › Accessibility), and it moves your pointer. Without that permission, run `./scripts/demo-race.sh --act2-only`; Pilot's own actions go through GPUI and need no extra permission.
+> Act 1 posts a real macOS mouse click and moves your pointer. **Depending on your setup, macOS may require** Accessibility permission for your terminal (System Settings › Privacy & Security › Accessibility); if Act 1 fails with a permission error, grant it or run `--act2-only`. Pilot's own actions go through GPUI and need no extra permission.
 
 | Command | What it runs |
 | --- | --- |
