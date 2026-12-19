@@ -1,37 +1,13 @@
 mod common;
 
+use common::TempDir;
 use gpui_pilot::client::{Session, SocketClient};
 use gpui_pilot::protocol::{code, format_target_error, Operation, PilotError};
 use gpui_pilot::server::{ServerConfig, UnixRpcServer};
 use serde_json::{json, Map, Value};
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-static NEXT_DIR_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let id = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from("/tmp").join(format!("{prefix}-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn spawn_static_host(
     socket_path: PathBuf,

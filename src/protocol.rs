@@ -469,37 +469,20 @@ pub fn wait_for_condition(target: &Value, state: &str) -> Result<(Value, Value),
             effective.insert("focused".to_owned(), Value::Bool(true));
             json!({ "target": Value::Object(effective.clone()) })
         }
-        "enabled" => {
-            if let Some(existing) = effective.get("disabled") {
-                if existing != &Value::Bool(false) {
-                    return Err(PilotError::bad_request(
-                        "wait_for state \"enabled\" conflicts with selector disabled value",
-                    ));
+        "enabled" | "disabled" | "hit" => {
+            let (field, expected) = match state {
+                "enabled" => ("disabled", false),
+                "disabled" => ("disabled", true),
+                _ => ("hit", true),
+            };
+            if let Some(existing) = effective.get(field) {
+                if existing != &Value::Bool(expected) {
+                    return Err(PilotError::bad_request(format!(
+                        "wait_for state \"{state}\" conflicts with selector {field} value"
+                    )));
                 }
             }
-            effective.insert("disabled".to_owned(), Value::Bool(false));
-            json!({ "target": Value::Object(effective.clone()) })
-        }
-        "disabled" => {
-            if let Some(existing) = effective.get("disabled") {
-                if existing != &Value::Bool(true) {
-                    return Err(PilotError::bad_request(
-                        "wait_for state \"disabled\" conflicts with selector disabled value",
-                    ));
-                }
-            }
-            effective.insert("disabled".to_owned(), Value::Bool(true));
-            json!({ "target": Value::Object(effective.clone()) })
-        }
-        "hit" => {
-            if let Some(existing) = effective.get("hit") {
-                if existing != &Value::Bool(true) {
-                    return Err(PilotError::bad_request(
-                        "wait_for state \"hit\" conflicts with selector hit value",
-                    ));
-                }
-            }
-            effective.insert("hit".to_owned(), Value::Bool(true));
+            effective.insert(field.to_owned(), Value::Bool(expected));
             json!({ "target": Value::Object(effective.clone()) })
         }
         _ => unreachable!(),

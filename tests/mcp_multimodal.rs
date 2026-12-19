@@ -1,42 +1,17 @@
 mod common;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use common::TempDir;
 use gpui_pilot::client::LazySession;
 use gpui_pilot::mcp::{
     format_compact_snapshot, handle_message_lazy, handle_message_with, tool_definitions,
 };
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::{json, Value};
-use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 fn tiny_png_bytes() -> Vec<u8> {
     let img = RgbaImage::from_pixel(2, 2, Rgba([12, 160, 220, 255]));
@@ -46,133 +21,62 @@ fn tiny_png_bytes() -> Vec<u8> {
     cursor.into_inner()
 }
 
+fn mk_node(
+    key: &str,
+    id: &str,
+    role: &str,
+    name: &str,
+    bounds: [f64; 4],
+    clickable: bool,
+    children: &[&str],
+) -> Value {
+    let tok = format!("tok{:0>2}", key);
+    json!({
+        "key": key,
+        "id": id,
+        "role": role,
+        "name": name,
+        "bounds": bounds,
+        "focused": false,
+        "clickable": clickable,
+        "hit": true,
+        "token": tok,
+        "children": children,
+    })
+}
+
+fn with_field(mut node: Value, field: &str, value: Value) -> Value {
+    node[field] = value;
+    node
+}
+
 fn realistic_25_node_frame() -> Value {
     let nodes = vec![
-        json!({
-            "key": "1", "id": "window", "role": "Window", "name": "Preferences",
-            "bounds": [0.0, 0.0, 1024.0, 720.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok01", "children": ["2", "3", "4", "24"]
-        }),
-        json!({
-            "key": "2", "id": "toolbar", "role": "Toolbar", "name": "Top Toolbar",
-            "bounds": [0.0, 0.0, 1024.0, 44.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok02", "children": ["5", "6", "7"]
-        }),
-        json!({
-            "key": "3", "id": "sidebar", "role": "Group", "name": "Navigation",
-            "bounds": [0.0, 44.0, 220.0, 636.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok03", "children": ["8", "9", "10", "11", "12"]
-        }),
-        json!({
-            "key": "4", "id": "content", "role": "Group", "name": "Account Form",
-            "bounds": [220.0, 44.0, 804.0, 636.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok04", "children": ["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"]
-        }),
-        json!({
-            "key": "5", "id": "search", "role": "SearchInput", "name": "Search settings",
-            "value": "proxy", "bounds": [16.0, 8.0, 260.0, 28.0], "focused": true, "clickable": true, "hit": true,
-            "token": "tok05", "children": []
-        }),
-        json!({
-            "key": "6", "id": "refresh", "role": "Button", "name": "Refresh",
-            "bounds": [860.0, 8.0, 72.0, 28.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok06", "children": []
-        }),
-        json!({
-            "key": "7", "id": "help", "role": "Button", "name": "Help",
-            "bounds": [940.0, 8.0, 68.0, 28.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok07", "children": []
-        }),
-        json!({
-            "key": "8", "id": "item", "role": "Tab", "name": "General",
-            "bounds": [12.0, 56.0, 196.0, 32.0], "focused": false, "selected": true, "clickable": true, "hit": true,
-            "token": "tok08", "children": []
-        }),
-        json!({
-            "key": "9", "id": "item", "role": "Tab", "name": "Appearance",
-            "bounds": [12.0, 92.0, 196.0, 32.0], "focused": false, "selected": false, "clickable": true, "hit": true,
-            "token": "tok09", "children": []
-        }),
-        json!({
-            "key": "10", "id": "item", "role": "Tab", "name": "Shortcuts",
-            "bounds": [12.0, 128.0, 196.0, 32.0], "focused": false, "selected": false, "clickable": true, "hit": true,
-            "token": "tok10", "children": []
-        }),
-        json!({
-            "key": "11", "id": "advanced", "role": "TreeItem", "name": "Advanced",
-            "bounds": [12.0, 172.0, 196.0, 28.0], "focused": false, "expanded": true, "clickable": true, "hit": true,
-            "token": "tok11", "children": []
-        }),
-        json!({
-            "key": "12", "id": "experimental", "role": "TreeItem", "name": "Experimental",
-            "bounds": [12.0, 204.0, 196.0, 28.0], "focused": false, "expanded": false, "clickable": true, "hit": true,
-            "token": "tok12", "children": []
-        }),
-        json!({
-            "key": "13", "id": "username-label", "role": "Label", "name": "Username",
-            "bounds": [244.0, 68.0, 140.0, 24.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok13", "children": []
-        }),
-        json!({
-            "key": "14", "id": "username", "role": "TextInput", "name": "Username",
-            "value": "alice", "bounds": [392.0, 64.0, 320.0, 32.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok14", "children": []
-        }),
-        json!({
-            "key": "15", "id": "email", "role": "TextInput", "name": "Backup Email",
-            "value": "", "bounds": [392.0, 108.0, 320.0, 32.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok15", "children": []
-        }),
-        json!({
-            "key": "16", "id": "bio", "role": "MultilineTextInput", "name": "Bio",
-            "value": "line 1\nline 2", "bounds": [392.0, 152.0, 420.0, 96.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok16", "children": []
-        }),
-        json!({
-            "key": "17", "id": "dark-mode", "role": "Switch", "name": "Dark Mode",
-            "toggled": "True", "bounds": [392.0, 268.0, 56.0, 28.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok17", "children": []
-        }),
-        json!({
-            "key": "18", "id": "telemetry", "role": "CheckBox", "name": "Share Diagnostics",
-            "toggled": "False", "bounds": [392.0, 308.0, 220.0, 24.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok18", "children": []
-        }),
-        json!({
-            "key": "19", "id": "notifications", "role": "CheckBox", "name": "Notifications",
-            "toggled": "Indeterminate", "bounds": [392.0, 344.0, 220.0, 24.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok19", "children": []
-        }),
-        json!({
-            "key": "20", "id": "save-occluded", "role": "Button", "name": "Save Changes",
-            "bounds": [392.0, 400.0, 140.0, 34.0], "focused": false, "clickable": true, "hit": false,
-            "token": "tok20", "children": []
-        }),
-        json!({
-            "key": "21", "id": "delete", "role": "Button", "name": "Delete Profile",
-            "bounds": [548.0, 400.0, 140.0, 34.0], "focused": false, "disabled": true, "clickable": false, "hit": true,
-            "token": "tok21", "children": []
-        }),
-        json!({
-            "key": "22", "id": "cancel", "role": "Button", "name": "Cancel",
-            "bounds": [704.0, 400.0, 108.0, 34.0], "focused": false, "clickable": true, "hit": true,
-            "token": "tok22", "children": []
-        }),
-        json!({
-            "key": "23", "id": "hint", "role": "Label", "name": "Changes apply immediately",
-            "bounds": [392.0, 448.0, 320.0, 20.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok23", "children": []
-        }),
-        json!({
-            "key": "24", "id": "statusbar", "role": "Group", "name": "Status Bar",
-            "bounds": [0.0, 680.0, 1024.0, 40.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok24", "children": ["25"]
-        }),
-        json!({
-            "key": "25", "id": "status-text", "role": "Label", "name": "Connected",
-            "bounds": [16.0, 690.0, 240.0, 20.0], "focused": false, "clickable": false, "hit": true,
-            "token": "tok25", "children": []
-        }),
+        mk_node("1", "window", "Window", "Preferences", [0.0, 0.0, 1024.0, 720.0], false, &["2", "3", "4", "24"]),
+        mk_node("2", "toolbar", "Toolbar", "Top Toolbar", [0.0, 0.0, 1024.0, 44.0], false, &["5", "6", "7"]),
+        mk_node("3", "sidebar", "Group", "Navigation", [0.0, 44.0, 220.0, 636.0], false, &["8", "9", "10", "11", "12"]),
+        mk_node("4", "content", "Group", "Account Form", [220.0, 44.0, 804.0, 636.0], false, &["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"]),
+        with_field(with_field(mk_node("5", "search", "SearchInput", "Search settings", [16.0, 8.0, 260.0, 28.0], true, &[]), "value", json!("proxy")), "focused", json!(true)),
+        mk_node("6", "refresh", "Button", "Refresh", [860.0, 8.0, 72.0, 28.0], true, &[]),
+        mk_node("7", "help", "Button", "Help", [940.0, 8.0, 68.0, 28.0], true, &[]),
+        with_field(mk_node("8", "item", "Tab", "General", [12.0, 56.0, 196.0, 32.0], true, &[]), "selected", json!(true)),
+        with_field(mk_node("9", "item", "Tab", "Appearance", [12.0, 92.0, 196.0, 32.0], true, &[]), "selected", json!(false)),
+        with_field(mk_node("10", "item", "Tab", "Shortcuts", [12.0, 128.0, 196.0, 32.0], true, &[]), "selected", json!(false)),
+        with_field(mk_node("11", "advanced", "TreeItem", "Advanced", [12.0, 172.0, 196.0, 28.0], true, &[]), "expanded", json!(true)),
+        with_field(mk_node("12", "experimental", "TreeItem", "Experimental", [12.0, 204.0, 196.0, 28.0], true, &[]), "expanded", json!(false)),
+        mk_node("13", "username-label", "Label", "Username", [244.0, 68.0, 140.0, 24.0], false, &[]),
+        with_field(mk_node("14", "username", "TextInput", "Username", [392.0, 64.0, 320.0, 32.0], true, &[]), "value", json!("alice")),
+        with_field(mk_node("15", "email", "TextInput", "Backup Email", [392.0, 108.0, 320.0, 32.0], true, &[]), "value", json!("")),
+        with_field(mk_node("16", "bio", "MultilineTextInput", "Bio", [392.0, 152.0, 420.0, 96.0], true, &[]), "value", json!("line 1\nline 2")),
+        with_field(mk_node("17", "dark-mode", "Switch", "Dark Mode", [392.0, 268.0, 56.0, 28.0], true, &[]), "toggled", json!("True")),
+        with_field(mk_node("18", "telemetry", "CheckBox", "Share Diagnostics", [392.0, 308.0, 220.0, 24.0], true, &[]), "toggled", json!("False")),
+        with_field(mk_node("19", "notifications", "CheckBox", "Notifications", [392.0, 344.0, 220.0, 24.0], true, &[]), "toggled", json!("Indeterminate")),
+        with_field(mk_node("20", "save-occluded", "Button", "Save Changes", [392.0, 400.0, 140.0, 34.0], true, &[]), "hit", json!(false)),
+        with_field(mk_node("21", "delete", "Button", "Delete Profile", [548.0, 400.0, 140.0, 34.0], false, &[]), "disabled", json!(true)),
+        mk_node("22", "cancel", "Button", "Cancel", [704.0, 400.0, 108.0, 34.0], true, &[]),
+        mk_node("23", "hint", "Label", "Changes apply immediately", [392.0, 448.0, 320.0, 20.0], false, &[]),
+        mk_node("24", "statusbar", "Group", "Status Bar", [0.0, 680.0, 1024.0, 40.0], false, &["25"]),
+        mk_node("25", "status-text", "Label", "Connected", [16.0, 690.0, 240.0, 20.0], false, &[]),
     ];
     assert_eq!(nodes.len(), 25);
     json!({

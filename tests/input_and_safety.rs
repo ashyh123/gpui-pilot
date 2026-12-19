@@ -1,38 +1,15 @@
+mod common;
+
+use common::TempDir;
 use gpui_pilot::client::{Session, SocketClient};
 use gpui_pilot::protocol::{is_typeable_role, Operation, PilotError, TYPEABLE_ROLES};
 use gpui_pilot::server::{ServerConfig, UnixRpcServer};
 use serde_json::{json, Map, Value};
-use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const BIN: &str = env!("CARGO_BIN_EXE_gpui-pilot");
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 struct MockHostState {
     frame: u64,
