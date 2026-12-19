@@ -1,0 +1,15 @@
+[package]
+name = "gpui-pilot-component-check"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace so root `cargo test --locked` and `cargo clippy --locked` stay isolated.
+[workspace]
+
+[dependencies]
+gpui-pilot = { path = "../..", features = ["gpui"] }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-pre"] }

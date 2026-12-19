@@ -79,3 +79,32 @@
   1. **重复交互 ID**：`cmd-f` 展开替换栏（`#toggle-replace`）后，查找与替换两个 `TextInput` 共用 `id: "input-state"`，导致 `type --id input-state` 失败（`Expected one visible target, found 2`）。
   2. **窄窗口裁切与重叠（`420x320`）**：`Tab#activate-1` 被截断为 `"写作…"` 并与 `Button#new-tab` 紧贴、`Button#close-1` 消失，底部状态文本挤占 `#footer-shortcuts-btn`。
   3. **设置面板无障碍缺口（`#appearance`）**：6 个分段标签共用 `Tab#0`/`Tab#1` 重复 ID（已触发 `snapshot` 警告），`settings-tab-0..6` 与 `ui-lang-select` 的无障碍名称为空。
+
+---
+
+## `gpui-component 1.0.0` 独立兼容性验证（2026-12-19）
+
+使用独立工作区示例 [`examples/component-check/`](../examples/component-check/) 验证直接依赖 `gpui-component = "=1.0.0"`（`default-features = false, features = ["gpui-pre"]`）与 `gpui = "=0.3.0"`、`gpui_platform = "=0.3.0"`、`patches/gpui-0.3.0.patch`（未修改）的兼容性。
+
+- **验证环境**：macOS，`rustc 1.100.0`（`smoke.sh`），`cargo 1.102.0`
+- **示例组件**：`gpui_component::Root` + `Button`（`#open-dialog-btn`）+ `Dialog`（`#dialog-0`，含显式 `DialogFooter` 的 `#dialog-cancel` / `#dialog-confirm`）+ `Input`（`InputState`）
+- **验证命令**：
+  - `python3 scripts/prepare-gpui.py --check examples/component-check --config "$(python3 scripts/prepare-gpui.py)"`
+  - `examples/component-check/smoke.sh`
+
+| 步骤 | 命令 / 检查 | 结果 | 说明 |
+| --- | --- | --- | --- |
+| 依赖与补丁检查 | `prepare-gpui.py --check examples/component-check --config "$CONFIG"` | **PASS** | 输出 `ok: .../examples/component-check is compatible with gpui 0.3.0 [patch.crates-io]` |
+| 构建 | `cargo build --manifest-path examples/component-check/Cargo.toml --config "$CONFIG"` | **PASS** | `gpui v0.3.0`（patched）、`gpui-component v1.0.0`、`gpui-base v1.0.0`、`gpui-kit-assets v1.0.0` 编译通过；无补丁改动 |
+| 1/5 `snapshot`（初始） | `pilot snapshot` | **PASS** | 识别 `Window#window`、`Region#component-check-root`、`Label#submitted-label "Submitted: (none)"`、`Button#open-dialog-btn "Open Dialog"` |
+| 2/5 `click`（打开弹窗） | `pilot click --id open-dialog-btn` + `wait-for --role Dialog --state visible` | **PASS** | 弹出 `Dialog#dialog-0 "Edit Note"`，含 `TextInput#input-state "Note" [focused]`、`Button#dialog-cancel`、`Button#dialog-confirm`、`Button#close` |
+| 3/5 `type`（输入文本） | `pilot click --role TextInput --name Note` + `pilot type "hello gpui-component"` | **PASS** | 输入成功，节点 `value` 更新为 `"hello gpui-component"` |
+| 4/5 `wait-for`（校验输入） | `snapshot --json` + `wait-for --role TextInput --name Note --state visible` | **PASS（含已知偏差）** | `wait-for --contains "hello gpui-component" --state visible` **超时**（见下方发现 2）；`snapshot --json` 确认 `value == "hello gpui-component"` |
+| 5/5 关闭 `Dialog` | `pilot click --id dialog-confirm` + `wait-for --role Dialog --state hidden` + `wait-for --contains "Submitted: hello gpui-component" --state visible` | **PASS** | 弹窗关闭，`Label#submitted-label` 更新为 `"Submitted: hello gpui-component"`；`app.log` 无报错 |
+
+### 实测发现与注意事项
+
+1. **`Input` 自定义 ID 未覆盖 AccessKit 节点 ID（与 BUG-02 一致）**：同时设置 `Input::new(&state).id("note-input").accessibility_id("note-input").aria_label("Note")` 后，`snapshot` 仍暴露 `TextInput#input-state "Note"`。
+2. **`gpui-pilot` `--contains` 文档与实现不一致（需后续修复）**：`src/bin/gpui_pilot.rs:261` 标注 `--contains <text>` 为 `Match substring in name or value`，但 `src/protocol.rs:325-336` 仅匹配 `name` 字段，未匹配 `value`。由于 `gpui-component` 的 `TextInput` 将输入内容写入 `value` 而保留 `name: "Note"`，直接执行 `wait-for --contains "hello gpui-component" --state visible` 会超时。
+3. **纯 `Dialog` 需显式组合页脚与关闭按钮**：`gpui-component 1.0.0` 中普通 `Dialog` 不会根据 `button_props` 自动渲染按钮，需使用 `DialogFooter::new()` 显式放入 `#dialog-cancel` / `#dialog-confirm`（右上角 `Button#close "Close"` 默认渲染）；弹窗打开后 `TextInput#input-state` 自动处于 `[focused]` 状态。
+4. **无额外资源依赖报错**：未显式调用 `.with_assets(...)` 时，`gpui_platform::application()` + `gpui_component::init(cx)` 启动及弹窗开关全程 `app.log` 仅输出 socket 行，无报错或告警。
