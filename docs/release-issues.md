@@ -15,6 +15,8 @@
 | **BUG-05** | `Low` | macOS 开发体验 | **Fixed** | Rust `1.100.0` 下 `rust-objcopy` SIGABRT 与 `CARGO_TARGET_DIR` 覆盖警告 | 已在 [贡献指南](../CONTRIBUTING.md) / [接入指南](embedding.md) 与 `scripts/demo.sh` 修复 |
 | **BUG-06** | `Tracking` | 生态兼容性 | **Tracking** | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 已补充 [`git apply --3way` 补丁指南](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)，优先向上游推进最小钩子 |
 | **BUG-07** | `Medium` | Pilot 识别限制 | **Fixed** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 新增 `Window::ui_review_handles_pointer` 并在 `src/engine.rs` 结合指针监听与 AccessKit 语义判定 `clickable` / `disabled` |
+| **BUG-08** | `Low` | 文档准确性 | **Open (v0.1.1)** | README 称 PNG、`report.md`、`steps.json` 都在同一 `Artifacts:` 目录，但 `./scripts/demo.sh` 只产出 PNG 与 `timeline.*` | README / `docs/zh-CN.md` 按脚本区分产物说明，或让 smoke 流程也写出 `report.md` |
+| **BUG-09** | `Low` | 报告措辞 | **Open (v0.1.1)** | 拒绝后已恢复的会话结论为 `PASSED (… refused and recovered)`，但截图说明仍写 `captured after failure` | `src/client.rs:1063` 对 `stale_ref` 拒绝改用 `captured after refused action` 等措辞，并补测试 |
 
 ---
 
@@ -58,6 +60,20 @@
 
 - **现象**：在 `vicanso/zedis` 中，通过 `gpui-kit` `.dropdown_menu(...)`（底层使用 `mouse_down` 触发弹层而无 `.on_click(...)`）构建的 `Button#settings` 在 `snapshot` 中被误报为 `[disabled]`（`clickable: false, disabled: true`），而 `cmd-,` 可正常打开 `"设置"` 窗口。
 - **修复**：在 `patches/gpui-0.3.0.patch`（`src/window.rs`）新增 `Window::ui_review_handles_pointer` 检查控件自身或其外层触发器 hitbox 是否处理指针事件；并在 `src/engine.rs`（`control`）将 `clickable` 判定扩展为 `(n.supports_action(Action::Click) || handles_pointer) && !n.is_disabled()`，同时将 `Button`/`MenuItem` 的 `disabled` 判定改为 `n.is_disabled() || (... && !clickable)`。
+
+---
+
+### BUG-08（`Low` | 文档准确性 — Open，v0.1.1）
+
+- **来源**：2026-12-19 对 PR #23（`7f157ad`）的复核，本地实际运行两个 demo。
+- **现象**：README 与 `docs/zh-CN.md` 写明「PNG 截图、`report.md`、`steps.json` 与 `timeline.*` 均位于终端打印的同一 `Artifacts:` 目录」。`./scripts/demo-race.sh` 符合该描述（`002.png`、`report.md`、`steps.json`、`timeline.*`），但 `./scripts/demo.sh`（`examples/demo-app/smoke.sh`）逐条调用独立 CLI 命令，输出目录只有 `001.png` 与 `timeline.*`，没有 `report.md` / `steps.json`。脚本本身处理正确（文件不存在时不打印 `Report:` 行），只是文档描述过宽。
+- **修复方向**：文档按脚本区分产物；或让 smoke 流程通过单个会话执行并写出 `report.md`（需确认不影响 CI host-smoke）。
+
+### BUG-09（`Low` | 报告措辞 — Open，v0.1.1）
+
+- **来源**：同上，`./scripts/demo-race.sh` 生成的 `report.md`。
+- **现象**：F3（PR #18）之后，拒绝后已恢复的会话结论为 `Result: PASSED (1 stale action(s) refused and recovered)`，但同一份报告里的截图说明仍是 `![Step 2 (captured after failure on window …)](002.png)`，读者会以为有一步失败了。
+- **修复方向**：`src/client.rs:1063` 生成说明时区分 `stale_ref` 拒绝（未派发）与真正的失败，例如使用 `captured after refused action (stale_ref)`；在 `tests/cli_integration.rs` 的报告用例中断言新措辞。
 
 ---
 
