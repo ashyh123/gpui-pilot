@@ -36,7 +36,7 @@ At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c
 
 - [x] Map every patch hook to tests, disabled-path overhead, and candidate upstream GPUI APIs ([docs/patch-inventory.md](docs/patch-inventory.md)).
 - [x] Extend `scripts/prepare-gpui.py --check` to verify the resolved Cargo graph (`cargo tree`) alongside manifests, and document practical `git apply --3way` steps for `gpui-pre`, forks, and vendored GPUI ([docs/embedding.md](docs/embedding.md#patching-gpui-pre-forks-or-vendored-gpui)).
-- [ ] Submit the narrowest zero-overhead upstream GPUI PR first (`Window::dispatch_text_input`, ~5 lines; ready-to-submit kit in [patches/upstream/README.md](patches/upstream/README.md)), then local-only A11y frame inspection; remove each hook once a supported GPUI release provides equivalent behavior.
+- [ ] Submit the narrowest zero-overhead upstream GPUI PR first (`Window::dispatch_text_input`, submitted as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841); kit in [patches/upstream/README.md](patches/upstream/README.md)), then local-only A11y frame inspection; remove each hook once a supported GPUI release provides equivalent behavior.
 
 ## Deferred until real usage demands it
 

@@ -36,7 +36,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 - [x] 为每处补丁列出对应测试、关闭路径开销和可替代的公开 API（见 [GPUI 补丁清单](patch-inventory.md)）。
 - [x] 扩展 `scripts/prepare-gpui.py --check`，在清单检查之外核对 Cargo 实际依赖解析结果（`cargo tree`），并补充针对 `gpui-pre`、fork 与 vendored GPUI 的 `git apply --3way` 实用指南（见 [接入指南](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)）。
-- [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，约 5 行，PR 包已备好见 [patches/upstream/README.md](../patches/upstream/README.md)），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
+- [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，已提交 [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841)，PR 包见 [patches/upstream/README.md](../patches/upstream/README.md)），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
 
 ## 暂缓项与重启门控
 

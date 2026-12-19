@@ -1,9 +1,11 @@
 # Upstream GPUI PR Kit #1: `Window::dispatch_text_input`
 
+> **Status:** Submitted upstream as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (`5d05559`). Note: Zed requires signing the [Zed CLA](https://zed.dev/cla) before merge.
+
 Patch: [`0001-window-dispatch-text-input.patch`](./0001-window-dispatch-text-input.patch)
 
 - **Target crate**: `gpui 0.3.0` (crates.io layout: `src/window.rs`, blob `1e993e6`).
-- **Upstream monorepo path**: In `zed-industries/zed`, the same file lives at `crates/gpui/src/window.rs`. Apply with `git apply --directory=crates/gpui 0001-window-dispatch-text-input.patch` (or adjust the `a/`/`b/` prefix to `crates/gpui/src/window.rs` when opening the PR).
+- **Upstream monorepo path**: In `zed-industries/gpui`, the same file lives at `crates/gpui/src/window.rs`. Apply with `git apply --directory=crates/gpui 0001-window-dispatch-text-input.patch` (or adjust the `a/`/`b/` prefix to `crates/gpui/src/window.rs` when opening the PR).
 - **Replaces in `gpui-pilot`**: Hook 6 (`Window::ui_review_input`) in [`../gpui-0.3.0.patch`](../gpui-0.3.0.patch), decoupled from `a11y.inspecting`.
 
 ---
