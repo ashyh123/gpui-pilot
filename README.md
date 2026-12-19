@@ -2,68 +2,94 @@
 
 [![CI](https://github.com/ashyh123/gpui-pilot/actions/workflows/ci.yml/badge.svg)](https://github.com/ashyh123/gpui-pilot/actions/workflows/ci.yml)
 
-**See what changed after a click in a native GPUI app.** Drive a development build from Rust, the command line or an MCP client. Follow real window input and UI changes on a separate connection.
+**Your agent saw "Archive". The UI moved. GPUI Pilot refused to click "Delete all".**
+
+Verify what an agent clicked in a native GPUI app actually changed — safely, offline.
 
 [中文指南](docs/zh-CN.md) · [IDE / MCP setup](docs/ide-mcp.md) · [Agent Skill](skills/gpui-pilot/SKILL.md) · [Embed in an app](docs/embedding.md) · [CLI, Rust and MCP reference](docs/reference.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
 
-![Pilot records a click on inc-btn, changes to dec-btn and count-label, then focus moving to new-task-input](docs/timeline.png)
+> **Demo GIF coming soon (`docs/race-demo.gif`).** Run `./scripts/demo-race.sh` on macOS to see Act 1 (naive coordinate click hits Delete all) vs Act 2 (GPUI Pilot refuses the stale ref, re-observes, and verifies `Archived: 3`) live.
 
-In this GPUI Kit run, event 2 clicked **Increment**. Event 3 reported changes to the count and the decrement button. The test independently checked that the count reached 1 and the button became enabled. The timeline shows order, while the assertion checks the result.
+## Why GPUI Pilot is different
 
-## Try it on macOS
+- **Guard token** — actions bind to the exact frame observed; identity, layout, focus, or state change → refused (`stale_ref`).
+- **Inline `expect`** — single-write, never replayed on ambiguity (`outcome: unknown`); verify the intended state change right after the action.
+- **Causal timeline** — separate `--follow` connection distinguishes `platform` / `pilot` / `gpui`, logs rejected actions (`REJECTED (stale_ref)`), marks gaps explicitly (`dropped_before` / `data.truncated`), and exports offline `timeline.html`.
 
-Use an unlocked Mac with Command Line Tools, Git, Python 3, curl, and Rust 1.100.0 or newer. With rustup you can install the tested toolchain alongside your current version using `rustup toolchain install 1.100.0 --profile minimal`.
+Bring your own CLI, Rust test harness, or MCP client. Pilot runs locally with no bundled model, API key, or hosted account.
+
+## Quickstart
+
+On an unlocked Mac with Command Line Tools, Git, Python 3, curl, and Rust 1.100.0 or newer (`rustup toolchain install 1.100.0 --profile minimal`):
 
 ```sh
 git clone https://github.com/ashyh123/gpui-pilot.git
 cd gpui-pilot
-./scripts/demo.sh
+./scripts/demo-race.sh
 ```
 
-The first run downloads dependencies, verifies the GPUI archive and applies a [small patch](patches/gpui-0.3.0.patch) inside `target/`. It leaves your registry and other checkouts untouched. The demo runs eight checks in a background window. Open the printed `timeline.html` path to filter events, expand diffs and inspect the adjacent PNG.
+The first run downloads dependencies, verifies the GPUI 0.3.0 archive, and applies the [small patch](patches/gpui-0.3.0.patch) inside `target/`. It leaves your Cargo registry and other checkouts untouched.
 
-| Command | What you can try |
+| Command | What it runs |
 | --- | --- |
-| `./scripts/demo.sh --watch` | Use the visible demo yourself. Watch JSONL events arrive in the terminal. Press Ctrl-C to exit. |
-| `./scripts/demo.sh --kit` | Run the same checks with a GPUI Kit button and application root. |
-| `./scripts/demo.sh --kit --watch` | Interact with the Kit version while recording. |
+| `./scripts/demo-race.sh` | Act 1 (naive coordinate click hits **Delete all** → `Tasks: 0`) vs Act 2 (Pilot rejects the stale ref, re-observes, and verifies `Archived: 3`). Accepts `--act1-only` or `--act2-only`. |
+| `./scripts/demo.sh` | Run 8 checks in a background window and export an offline `timeline.html`. |
+| `./scripts/demo.sh --watch` | Interact with the visible demo yourself while streaming JSONL events. Press Ctrl-C to exit. |
+| `./scripts/demo.sh --kit` | Run the same 8 checks with a GPUI Kit 1.0 button and application root. |
+| `./scripts/demo.sh --kit --watch` | Interact with the GPUI Kit 1.0 demo while recording. |
 
-To try a second client during `--watch`, open another terminal in the repository root and copy the printed `export GPUI_PILOT_SOCKET=…` line. Then run the commands below. The first terminal shows the click followed by the UI changes.
+Open the printed `timeline.html` path to filter events, inspect diffs, and review captured PNGs.
 
-```sh
-./target/debug/gpui-pilot snapshot
-./target/debug/gpui-pilot click --role Button --name Increment
-```
+![Pilot records a click on inc-btn, changes to dec-btn and count-label, then focus moving to new-task-input](docs/timeline.png)
 
-## Install only the CLI
+In this GPUI Kit run, event 2 clicked **Increment**. Event 3 reported changes to the count and the decrement button. The test independently checked that the count reached 1 and the button became enabled. The timeline shows order, while assertions check the result.
+
+## CLI and auto-discovery
+
+Install only the standalone CLI (no Zed checkout or GPUI build step required):
 
 ```sh
 cargo install --path . --locked
 gpui-pilot --version
 ```
 
-The default build includes the Unix socket client, JSONL shell, MCP server and Rust locators. It has no Zed checkout or GPUI build step. Your target application must explicitly start a Pilot server. [Enable the macOS host](docs/embedding.md) with the optional `gpui` feature.
+The default build includes the Unix socket client, JSONL shell, MCP server, and Rust locators. To inspect an app, [enable the macOS host](docs/embedding.md) with the optional `gpui` feature and start your **debug** build with `GPUI_PILOT=1` (zero-config private per-user discovery):
 
 ```sh
-export GPUI_PILOT_SOCKET=/absolute/path/to/private-dir/app.sock
+GPUI_PILOT=1 cargo run --features pilot --config "$PILOT_CONFIG"
+```
+
+When a single instance is running, CLI and MCP clients connect automatically with no socket path to copy:
+
+```sh
+gpui-pilot ps
 gpui-pilot doctor
 gpui-pilot snapshot
 gpui-pilot click --role Button --name Increment
 gpui-pilot wait-for --id count-label --name 'Count: 1'
+gpui-pilot --mcp
 ```
 
-## How it works
+When multiple GPUI apps run at once, select one with `--app <name>` or `--pid <pid>` (see [IDE / MCP setup](docs/ide-mcp.md)). `GPUI_PILOT_SOCKET` remains available as an optional explicit override.
 
-- Inspect painted controls by ID, role, accessible name, focus, bounds and state. Read a composited screenshot when geometry alone is insufficient.
-- Send input through GPUI. Pilot rejects stale references and never replays an ambiguous write. Use an inline `expect` in a [batch](docs/embedding.md#verify-one-action) to check the effect.
-- Follow a window with `--follow --out ./run-01`. The live stream distinguishes platform input, Pilot actions and GPUI updates. Read the JSONL directly or refresh the offline HTML viewer. A slow reader receives an explicit gap marker.
-- Bring your own client. Pilot runs locally, with no bundled model, API key or hosted account.
+## Compatibility
 
-## Compatibility and privacy
+- **GPUI 0.3.0** — crates.io release, patched locally inside `target/`.
+- **GPUI Kit 1.0** — standard GPUI backend (`./scripts/demo.sh --kit`).
+- **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/); see notes and current caveats in [`docs/release-issues.md`](docs/release-issues.md).
 
-The native host targets **macOS, GPUI 0.3.0 and the standard GPUI backend of GPUI Kit 1.0.0**. The CLI works with Unix sockets. There is no Windows host or general desktop capture. A control needs an ID and accessibility metadata to show up reliably. Custom drawing and native system menus may need separate checks.
+The CLI works over Unix sockets. There is no Windows host or general desktop capture. Controls need stable IDs and accessibility metadata to show up reliably; custom drawing and native system menus may need separate checks.
 
-Enable the server only in a development build with test data. A same-user process with access to the socket can control the app. Timelines omit text values and ordinary printable keys. IDs, shortcuts, host state, screenshots and action logs may contain sensitive information. Review artifacts before sharing.
+## Status
+
+- **macOS only** for the native host.
+- **Development builds only** — `PilotServer::start_from_env` is a no-op outside debug builds.
+- **Requires a small GPUI patch** — 7 hook groups across 6 files, documented in [`docs/patch-inventory.md`](docs/patch-inventory.md).
+- **Upstream PR in progress** — the first narrow helper (`Window::dispatch_text_input`) is submitted as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (details in [`patches/upstream/README.md`](patches/upstream/README.md)).
+
+## Privacy and security
+
+Enable the Pilot server only in a development build with test data. Any same-user process with access to the socket can control the app. Timelines omit text values and ordinary printable keys, while IDs, shortcuts, host state, screenshots, and action logs may contain sensitive information. Review artifacts before sharing.
 
 ## License
 
