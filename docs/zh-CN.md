@@ -86,7 +86,7 @@ gpui-pilot --mcp
 
 - **GPUI 0.3.0** — crates.io 发布版本，在 `target/` 内应用补丁。
 - **GPUI Kit 1.0** — 标准 GPUI 后端（可通过 `./scripts/demo.sh --kit` 验证）。
-- **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证。已知注意事项：`--contains` 目前只匹配控件名称，输入框里的文本请用 `snapshot --json` 检查（详见 [`docs/release-issues.md`](release-issues.md)）。
+- **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证（详见 [`docs/release-issues.md`](release-issues.md)）。
 
 CLI 通过 Unix socket 工作，目前无 Windows 原生宿主或通用桌面截屏。控件需要稳定的 ID 和无障碍元数据才能被可靠识别；自绘区域和系统原生菜单可能需要单独检查。
 
