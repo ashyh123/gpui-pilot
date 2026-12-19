@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "prepare-gpui.py"
@@ -277,6 +278,145 @@ class PrepareGpuiCheckTests(unittest.TestCase):
             res = run_prepare("--check", str(app_dir))
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("no gpui dependency", res.stderr.lower())
+
+
+class CheckCargoTreeTests(unittest.TestCase):
+    def test_with_config_resolving_to_local_patch_path_passes(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        config = Path("/tmp/pilot.toml")
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui v0.3.0 (/Users/dev/target/pilot-sdk/gpui-0.3.0-deadbeef/gpui)\n",
+            stderr="",
+        )
+        with mock.patch.object(module.subprocess, "run", return_value=completed) as run_mock:
+            result = module._check_cargo_tree(manifest, config, "pilot")
+        self.assertIsNone(result)
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(
+            cmd,
+            [
+                "cargo",
+                "tree",
+                "--manifest-path",
+                str(manifest),
+                "-i",
+                "gpui",
+                "--prefix",
+                "none",
+                "--depth",
+                "0",
+                "--config",
+                str(config),
+                "--features",
+                "pilot",
+            ],
+        )
+
+    def test_with_config_resolving_to_unpatched_crates_io_reports_unused_patch(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        config = Path("/tmp/pilot.toml")
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui v0.3.0\n",
+            stderr="",
+        )
+        with mock.patch.object(module.subprocess, "run", return_value=completed), \
+                mock.patch("sys.stderr") as fake_stderr:
+            fake_stderr_chunks: list[str] = []
+            fake_stderr.write.side_effect = fake_stderr_chunks.append
+            result = module._check_cargo_tree(manifest, config, None)
+        stderr = "".join(fake_stderr_chunks)
+        self.assertEqual(result, 1)
+        self.assertIn("unused Cargo patch", stderr)
+        self.assertIn("gpui v0.3.0", stderr)
+        self.assertIn(VERIFY_CMD, stderr)
+
+    def test_transitive_git_gpui_fails(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui v0.3.0 (git+https://github.com/zed-industries/zed?rev=abc123#abc123)\n",
+            stderr="",
+        )
+        with mock.patch.object(module.subprocess, "run", return_value=completed), \
+                mock.patch("sys.stderr") as fake_stderr:
+            fake_stderr_chunks: list[str] = []
+            fake_stderr.write.side_effect = fake_stderr_chunks.append
+            result = module._check_cargo_tree(manifest, None, None)
+        stderr = "".join(fake_stderr_chunks)
+        self.assertEqual(result, 1)
+        self.assertIn("git", stderr.lower())
+        self.assertIn(VERIFY_CMD, stderr)
+
+    def test_multiple_gpui_versions_fail(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        config = Path("/tmp/pilot.toml")
+        completed = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui v0.2.2\ngpui v0.3.0 (/Users/dev/target/pilot-sdk/gpui-0.3.0-deadbeef/gpui)\n",
+            stderr="",
+        )
+        with mock.patch.object(module.subprocess, "run", return_value=completed), \
+                mock.patch("sys.stderr") as fake_stderr:
+            fake_stderr_chunks: list[str] = []
+            fake_stderr.write.side_effect = fake_stderr_chunks.append
+            result = module._check_cargo_tree(manifest, config, "pilot")
+        stderr = "".join(fake_stderr_chunks)
+        self.assertEqual(result, 1)
+        self.assertIn("v0.2.2", stderr)
+        self.assertIn("v0.3.0", stderr)
+        self.assertIn(VERIFY_CMD, stderr)
+
+    def test_check_app_runs_cargo_tree_when_config_provided(self) -> None:
+        module = _load_prepare_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "app"
+            app_dir.mkdir()
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = "0.3.0"\n'
+            )
+            config = Path(tmp) / "pilot.toml"
+            config.write_text('[patch.crates-io]\ngpui = { path = "gpui" }\n')
+            completed = subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout="gpui v0.3.0 (/tmp/patched/gpui)\n",
+                stderr="",
+            )
+            with mock.patch.object(module.subprocess, "run", return_value=completed) as run_mock:
+                rc = module.check_app(app_dir, config=config, features="pilot")
+            self.assertEqual(rc, 0)
+            run_mock.assert_called_once()
+            cmd = run_mock.call_args.args[0]
+            self.assertIn("--config", cmd)
+            self.assertIn("--features", cmd)
+
+    def test_check_app_respects_no_cargo_tree(self) -> None:
+        module = _load_prepare_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "app"
+            app_dir.mkdir()
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = "0.3.0"\n'
+            )
+            config = Path(tmp) / "pilot.toml"
+            config.write_text('[patch.crates-io]\ngpui = { path = "gpui" }\n')
+            with mock.patch.object(module.subprocess, "run") as run_mock:
+                rc = module.check_app(app_dir, config=config, run_cargo_tree=False)
+            self.assertEqual(rc, 0)
+            run_mock.assert_not_called()
 
 
 if __name__ == "__main__":

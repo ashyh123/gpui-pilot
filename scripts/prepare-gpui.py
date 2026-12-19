@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,9 @@ SHA256 = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 PATCH = ROOT / "patches" / f"gpui-{VERSION}.patch"
 VERIFY_CMD = 'cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui'
 COMPATIBLE_VERSIONS = {"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}
+_CARGO_TREE_GPUI_RE = re.compile(
+    r"^gpui\s+(v[^\s]+)(?:\s+\((?!\*\))([^)]+)\))?"
+)
 
 
 def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
@@ -320,10 +325,9 @@ def _handle_missing_gpui(
     ws_manifest: dict | None,
     manifest_path: Path,
     lock_path: Path,
-) -> int:
+) -> int | None:
     if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest):
-        print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
-        return 0
+        return None
     lock_note = f" or {lock_path}" if lock_path.is_file() else ""
     return _fail_check(
         f"no gpui dependency found in {manifest_path}{lock_note}",
@@ -331,12 +335,149 @@ def _handle_missing_gpui(
     )
 
 
-def check_app(app_dir: str | os.PathLike[str]) -> int:
+def _parse_cargo_tree_gpui_lines(stdout: str) -> list[tuple[str, str | None]]:
+    """Extract (version, optional_source) pairs for resolved `gpui` crates."""
+    entries: list[tuple[str, str | None]] = []
+    for line in stdout.splitlines():
+        match = _CARGO_TREE_GPUI_RE.match(line.strip())
+        if match is not None:
+            entries.append((match.group(1), match.group(2)))
+    return entries
+
+
+def _is_git_source(source: str | None) -> bool:
+    return source is not None and (
+        source.startswith("git+")
+        or source.startswith(("https://", "http://", "ssh://", "git://"))
+    )
+
+
+def _is_local_path_source(source: str | None) -> bool:
+    return source is not None and (
+        source.startswith("/") or bool(re.match(r"^[A-Za-z]:[\\/]", source))
+    )
+
+
+def _check_cargo_tree(
+    manifest_path: Path,
+    config_path: Path | None,
+    features: str | None,
+    *,
+    allow_missing_target: bool = False,
+    read_only: bool = False,
+) -> int | None:
+    """Verify Cargo's resolved `gpui` dependency graph via `cargo tree`."""
+    cmd = [
+        "cargo",
+        "tree",
+        "--manifest-path",
+        str(manifest_path),
+        "-i",
+        "gpui",
+        "--prefix",
+        "none",
+        "--depth",
+        "0",
+    ]
+    if config_path is not None:
+        cmd.extend(["--config", str(config_path)])
+    if features:
+        cmd.extend(["--features", features])
+    if read_only:
+        cmd.append("--locked")
+
+    try:
+        result = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    except FileNotFoundError:
+        return _fail_check(
+            "cargo executable not found while running cargo tree",
+            "Install Rust/Cargo or re-run with --no-cargo-tree.",
+        )
+
+    if result.returncode != 0:
+        stderr = result.stderr.strip()
+        if allow_missing_target and "no targets specified in the manifest" in stderr:
+            return None
+        if read_only and "cannot update the lock file" in stderr:
+            return None
+        detail = stderr.splitlines()[-1] if stderr else f"exit code {result.returncode}"
+        return _fail_check(
+            f"cargo tree failed for {manifest_path}: {detail}",
+            "Fix the Cargo manifest/feature error and re-run --check.",
+        )
+
+    entries = _parse_cargo_tree_gpui_lines(result.stdout)
+    if not entries:
+        if config_path is not None:
+            return _fail_check(
+                f"unused Cargo patch: `cargo tree` resolved no `gpui` crate with {config_path}",
+                "Ensure your app enables the feature that depends on gpui (for example `--features pilot`) "
+                f"and uses crates.io `gpui = \"{VERSION}\"`.",
+            )
+        return _fail_check(
+            f"no `gpui` crate resolved by cargo tree in {manifest_path}",
+            f'Add `gpui = "{VERSION}"` or pass the feature enabling gpui via `--features`.',
+        )
+
+    versions = sorted({version for version, _ in entries})
+    if len(versions) > 1:
+        version_list = ", ".join(versions)
+        return _fail_check(
+            f"multiple distinct gpui versions resolved by cargo tree: {version_list}",
+            f'Unify all direct and transitive dependencies on crates.io `gpui = "{VERSION}"`, '
+            "then run `cargo update -p gpui`.",
+        )
+
+    git_sources = [source for _, source in entries if _is_git_source(source)]
+    if git_sources:
+        return _fail_check(
+            f"gpui is resolved from git ({git_sources[0]}) instead of crates.io; "
+            "pilot.toml's [patch.crates-io] will be unused",
+            f'Switch direct and transitive dependencies to crates.io `gpui = "={VERSION}"`, '
+            f"or apply {PATCH} directly to that git/fork source.",
+        )
+
+    if config_path is not None:
+        unpatched = [
+            f"gpui {version}" + (f" ({source})" if source else "")
+            for version, source in entries
+            if not _is_local_path_source(source)
+        ]
+        if unpatched:
+            return _fail_check(
+                f"unused Cargo patch: {config_path} did not override {', '.join(unpatched)} "
+                "with a local patched path",
+                f'Verify {manifest_path} depends on crates.io `gpui = "{VERSION}"`, remove conflicting '
+                f"[patch.crates-io] entries, or apply {PATCH} directly to your GPUI source tree.",
+            )
+
+    return None
+
+
+def check_app(
+    app_dir: str | os.PathLike[str],
+    *,
+    config: str | os.PathLike[str] | None = None,
+    features: str | None = None,
+    run_cargo_tree: bool | None = None,
+) -> int:
     """Check whether <app-dir> is compatible with the gpui 0.3.0 [patch.crates-io] config."""
     try:
         app_path = _validate_path_value(app_dir, "--check")
     except ValueError as exc:
         return _fail_check(str(exc), f"Pass a valid application directory containing {CARGO_TOML}.")
+
+    config_path: Path | None = None
+    if config is not None:
+        try:
+            config_path = _validate_path_value(config, "--config")
+        except ValueError as exc:
+            return _fail_check(str(exc), "Pass the pilot.toml path printed by prepare-gpui.py.")
+        if not config_path.is_file():
+            return _fail_check(
+                f"missing --config file: {config_path}",
+                "Run `python3 scripts/prepare-gpui.py` and pass its printed pilot.toml path.",
+            )
 
     manifest_path = app_path / CARGO_TOML
     if not app_path.is_dir() or not manifest_path.is_file():
@@ -356,15 +497,40 @@ def check_app(app_dir: str | os.PathLike[str]) -> int:
     dep = _resolve_dep(app_manifest, ws_manifest, "gpui")
 
     if dep is None and lock_gpui is None:
-        return _handle_missing_gpui(app_path, app_manifest, ws_manifest, manifest_path, lock_path)
+        missing_err = _handle_missing_gpui(app_path, app_manifest, ws_manifest, manifest_path, lock_path)
+        if missing_err is not None:
+            return missing_err
+    else:
+        manifest_err = _check_manifest_gpui(dep, manifest_path)
+        if manifest_err is not None:
+            return manifest_err
 
-    manifest_err = _check_manifest_gpui(dep, manifest_path)
-    if manifest_err is not None:
-        return manifest_err
+        lock_err = _check_lock_gpui(lock_gpui, lock_path, manifest_path)
+        if lock_err is not None:
+            return lock_err
 
-    lock_err = _check_lock_gpui(lock_gpui, lock_path, manifest_path)
-    if lock_err is not None:
-        return lock_err
+    should_run_tree = False
+    implicit_tree = False
+    if run_cargo_tree is False:
+        should_run_tree = False
+    elif run_cargo_tree is True or config_path is not None:
+        should_run_tree = True
+    else:
+        looks_like_crate = (app_path / "src").is_dir() or (app_path / "Cargo.lock").is_file()
+        if looks_like_crate and shutil.which("cargo") is not None:
+            should_run_tree = True
+            implicit_tree = True
+
+    if should_run_tree:
+        tree_err = _check_cargo_tree(
+            manifest_path,
+            config_path,
+            features,
+            allow_missing_target=implicit_tree,
+            read_only=implicit_tree,
+        )
+        if tree_err is not None:
+            return tree_err
 
     print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
     return 0
@@ -376,7 +542,20 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=str, default=str(ROOT / "target/pilot-sdk"))
     parser.add_argument("--check", type=str, metavar="APP_DIR",
                         help="check an app directory for gpui 0.3.0 patch compatibility")
+    parser.add_argument("--config", type=str, metavar="PATH",
+                        help="Cargo config file (pilot.toml) to pass to cargo tree during --check")
+    parser.add_argument("--features", type=str, metavar="FEATURES",
+                        help="Cargo features to pass to cargo tree during --check (e.g. pilot)")
+    parser.add_argument("--no-cargo-tree", action="store_true",
+                        help="skip running cargo tree during --check")
     args = parser.parse_args()
     if args.check is not None:
-        raise SystemExit(check_app(args.check))
+        raise SystemExit(
+            check_app(
+                args.check,
+                config=args.config,
+                features=args.features,
+                run_cargo_tree=False if args.no_cargo_tree else None,
+            )
+        )
     print(prepare(args.archive, args.cache))

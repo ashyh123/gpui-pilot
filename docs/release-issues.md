@@ -13,7 +13,7 @@
 | **BUG-03** | `Low` | CLI 易用性 | **Fixed** | `wait-for --state` 非法枚举与 `--batch` 首行缺失 `snapshot` 提示不足 | 已在 `WaitState::from_str` 与 `Session::action` 补充明确修复提示 |
 | **BUG-04** | `Low` | `prepare-gpui.py --check` | **Fixed** | 未识别已有 `[patch.crates-io] gpui` 与重命名包 `gpui-pre` 冲突 | 已在 `check_app()` 补充冲突诊断并支持 `gpui-kit 1.0.0` 传递依赖 |
 | **BUG-05** | `Low` | macOS 开发体验 | **Fixed** | Rust `1.100.0` 下 `rust-objcopy` SIGABRT 与 `CARGO_TARGET_DIR` 覆盖警告 | 已在 [贡献指南](../CONTRIBUTING.md) / [接入指南](embedding.md) 与 `scripts/demo.sh` 修复 |
-| **BUG-06** | `Tracking` | 生态兼容性 | **Tracking** | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 补充 vendored GPUI 打补丁说明，优先向上游推进最小钩子 |
+| **BUG-06** | `Tracking` | 生态兼容性 | **Tracking** | 头部 GPUI 应用多使用 `gpui-pre`、自定义 fork 或 vendored `gpui` | 已补充 [`git apply --3way` 补丁指南](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)，优先向上游推进最小钩子 |
 | **BUG-07** | `Medium` | Pilot 识别限制 | **Fixed** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 新增 `Window::ui_review_handles_pointer` 并在 `src/engine.rs` 结合指针监听与 AccessKit 语义判定 `clickable` / `disabled` |
 
 ---
@@ -50,7 +50,7 @@
 ### BUG-06（`Tracking` | 生态兼容性）
 
 - **现象**：多数高星标 GPUI 应用使用 `gpui-pre` 快照、自定义 fork 或 vendored `gpui`，而非未打补丁的 crates.io `gpui 0.3.0`。
-- **修复方向**：补充针对 vendored GPUI 源码树直接打补丁的说明，并优先向上游推进 [补丁清单](patch-inventory.md) 中改动最小的钩子（`Window::dispatch_text_input` 与本地 `A11y` 巡检）。
+- **修复方向**：已补充 [Patching gpui-pre, forks, or vendored GPUI](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)（含 `git apply --check` / `git apply --3way` 与 `prepare-gpui.py --check --config --features` 校验流程），并优先向上游推进 [补丁清单](patch-inventory.md) 中改动最小的钩子（`Window::dispatch_text_input` 与本地 `A11y` 巡检）。
 
 ---
 
