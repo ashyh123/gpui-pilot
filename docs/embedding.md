@@ -7,6 +7,7 @@ Pilot targets GPUI 0.3.0, including the standard backend of GPUI Kit 1.0.0. The 
 Clone this repository next to your app. Run the helper once from your application directory.
 
 ```sh
+# Requires Python 3.11+
 PILOT_CONFIG=$(python3 ../gpui-pilot/scripts/prepare-gpui.py)
 ```
 
@@ -68,7 +69,7 @@ Use Rust 1.100.0 or newer. When the app already pins a different GPUI version, a
 
 ### Troubleshooting
 
-- **Unused Cargo patch**: Run `python3 ../gpui-pilot/scripts/prepare-gpui.py --check . --config "$PILOT_CONFIG" --features pilot` (which invokes `cargo tree` to verify the patched path is active and flags duplicate versions, `git+` sources, or unpatched crates.io `gpui v0.3.0`). Pass `--no-cargo-tree` to run only static `Cargo.toml`/`Cargo.lock` checks.
+- **Unused Cargo patch**: Run `python3 ../gpui-pilot/scripts/prepare-gpui.py --check . --config "$PILOT_CONFIG" --features pilot` (requires Python 3.11+; invokes `cargo tree` to verify the patched path is active and flags duplicate versions, `git+` sources, or unpatched crates.io `gpui v0.3.0`). Pass `--no-cargo-tree` to run only static `Cargo.toml`/`Cargo.lock` checks.
 - **Missing or unstable control IDs**: Add `.id("...")` (alongside `.role(...)` / `.aria_label(...)`) on interactive elements so `snapshot` and `click` targets stay stable across renders.
 - **macOS Rust 1.100.0 `rust-objcopy` / `libLLVM.dylib` warning**: Set `CARGO_PROFILE_DEV_STRIP=none` (or `CARGO_PROFILE_RELEASE_STRIP=none` for release builds) if Cargo emits a `rust-objcopy` `libLLVM.dylib` warning during build or test stripping.
 
@@ -88,6 +89,7 @@ Adjust the relative path to `patches/gpui-0.3.0.patch` from inside your GPUI cra
 After patching, verify the resolved dependency graph from your app directory:
 
 ```sh
+# Requires Python 3.11+
 python3 ../gpui-pilot/scripts/prepare-gpui.py --check . --config "$PILOT_CONFIG" --features pilot
 ```
 

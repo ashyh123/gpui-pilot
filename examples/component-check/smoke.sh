@@ -3,21 +3,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-
-if [[ "$(uname -s)" != Darwin ]]; then
-  echo "error: component-check smoke test requires macOS" >&2
-  exit 1
-fi
-
-if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]] && command -v rustup >/dev/null && rustup which --toolchain 1.100.0 rustc >/dev/null 2>&1; then
-  export RUSTUP_TOOLCHAIN=1.100.0
-fi
+source "$REPO_ROOT/scripts/lib/preflight.sh"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-none}"
 export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
 unset CARGO_TARGET_DIR
 
-CONFIG="$(python3 "$REPO_ROOT/scripts/prepare-gpui.py")"
+CONFIG="$("$PYTHON" "$REPO_ROOT/scripts/prepare-gpui.py")"
 PILOT_BIN="${PILOT_BIN:-$REPO_ROOT/target/debug/gpui-pilot}"
 APP_BIN="${APP_BIN:-$SCRIPT_DIR/target/debug/gpui-pilot-component-check}"
 
@@ -97,7 +89,7 @@ pilot type "hello gpui-component"
 
 echo "[component-check] 4/5 verify typed value and wait-for"
 SNAP_AFTER_TYPE="$(pilot snapshot --json)"
-python3 - "$SNAP_AFTER_TYPE" <<'PY'
+"$PYTHON" - "$SNAP_AFTER_TYPE" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 matches = [n for n in data.get("nodes", []) if n.get("role") == "TextInput"]

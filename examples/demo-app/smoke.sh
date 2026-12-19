@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$REPO_ROOT/scripts/lib/preflight.sh"
 
 PILOT_BIN="${PILOT_BIN:-$REPO_ROOT/target/debug/gpui-pilot}"
 DEMO_BIN="${DEMO_BIN:-$SCRIPT_DIR/target/debug/gpui-pilot-demo}"
@@ -106,7 +107,7 @@ done
 echo "[smoke] 3/8 counter increment"
 pilot click --role Button --name Increment
 SNAP_AFTER_INC="$(pilot snapshot --json)"
-python3 - "$SNAP_AFTER_INC" <<'PY'
+"$PYTHON" - "$SNAP_AFTER_INC" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 nodes = data.get("nodes", [])
@@ -140,7 +141,7 @@ echo "[smoke] 6/8 multi-window + cmd-w close"
 pilot click --id open-inspector-btn
 sleep 0.2
 WINS_JSON="$(pilot windows --json)"
-INSPECTOR_ID="$(python3 - "$WINS_JSON" <<'PY'
+INSPECTOR_ID="$("$PYTHON" - "$WINS_JSON" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 wins = data if isinstance(data, list) else data.get("windows", [])
@@ -155,7 +156,7 @@ pilot --window "$INSPECTOR_ID" wait-for --id inspector-window --state visible
 pilot --window "$INSPECTOR_ID" press cmd-w
 sleep 0.2
 WINS_AFTER="$(pilot windows --json)"
-python3 - "$WINS_AFTER" <<'PY'
+"$PYTHON" - "$WINS_AFTER" <<'PY'
 import json, sys
 data = json.loads(sys.argv[1])
 wins = data if isinstance(data, list) else data.get("windows", [])
@@ -165,7 +166,7 @@ PY
 
 echo "[smoke] 7/8 screenshot"
 SHOT_JSON="$(pilot screenshot --json)"
-python3 - "$SHOT_JSON" "$OUT_DIR" <<'PY'
+"$PYTHON" - "$SHOT_JSON" "$OUT_DIR" <<'PY'
 import json, os, sys
 data = json.loads(sys.argv[1])
 out_dir = sys.argv[2]
@@ -183,7 +184,7 @@ PY
 
 echo "[smoke] 8/8 timeline"
 kill -0 "$FOLLOW_PID"
-python3 - "$OUT_DIR" <<'PYTEST'
+"$PYTHON" - "$OUT_DIR" <<'PYTEST'
 from pathlib import Path
 import json, sys
 

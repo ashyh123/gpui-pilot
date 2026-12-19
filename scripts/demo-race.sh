@@ -4,11 +4,7 @@
 #   Act 2: GPUI Pilot rejects the stale ref, re-observes, clicks Archive, verifies Archived: 3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-if [[ "$(uname -s)" != Darwin ]]; then
-  echo "The race demo needs a macOS desktop." >&2
-  exit 1
-fi
+source scripts/lib/preflight.sh
 
 run_act1=1
 run_act2=1
@@ -34,18 +30,10 @@ for arg in "$@"; do
   esac
 done
 
-if [[ -z "${RUSTUP_TOOLCHAIN:-}" ]] && command -v rustup >/dev/null && rustup which --toolchain 1.100.0 rustc >/dev/null 2>&1; then
-  export RUSTUP_TOOLCHAIN=1.100.0
-fi
-if ! rustc --version | python3 -c 'import sys; sys.exit(tuple(map(int,sys.stdin.read().split()[1].split(".")[:2])) < (1,100))'; then
-  echo "Use Rust 1.100.0 or newer for GPUI. Try rustup toolchain install 1.100.0 --profile minimal" >&2
-  exit 1
-fi
-
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
 export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-none}"
 export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
-config=$(python3 scripts/prepare-gpui.py)
+config=$("$PYTHON" scripts/prepare-gpui.py)
 # Keep the two launch paths predictable even with a shared CARGO_TARGET_DIR.
 unset CARGO_TARGET_DIR
 cargo build --locked --bin gpui-pilot --target-dir target >&2
@@ -122,7 +110,7 @@ done
 [[ -s "$OUT_DIR/timeline.jsonl" ]] || { echo "error: no initial timeline event" >&2; exit 1; }
 
 wait_for_origin() {
-  python3 - "$APP_LOG" <<'PY'
+  "$PYTHON" - "$APP_LOG" <<'PY'
 import sys
 origin = None
 with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
@@ -140,7 +128,7 @@ PY
 assert_reset_state() {
   local snap
   snap="$(pilot snapshot --json)"
-  python3 - "$snap" <<'PY'
+  "$PYTHON" - "$snap" <<'PY'
 import json, sys
 nodes = json.loads(sys.argv[1]).get("nodes", [])
 by_id = {n.get("id"): n for n in nodes}
@@ -158,7 +146,7 @@ if (( run_act1 )); then
   pilot click --id sync-btn >/dev/null
   SNAP_BEFORE="$(pilot snapshot --json)"
   ORIGIN="$(wait_for_origin)"
-  COORDS="$(python3 - "$SNAP_BEFORE" "$ORIGIN" <<'PY'
+  COORDS="$("$PYTHON" - "$SNAP_BEFORE" "$ORIGIN" <<'PY'
 import json, sys
 nodes = json.loads(sys.argv[1]).get("nodes", [])
 by_id = {n.get("id"): n for n in nodes}
@@ -179,14 +167,14 @@ PY
   echo "  sleeping 1.5s (simulated agent thinking time while Sync completes)..."
   sleep 1.5
 
-  if ! python3 scripts/naive_click.py "$SCREEN_X" "$SCREEN_Y"; then
+  if ! "$PYTHON" scripts/naive_click.py "$SCREEN_X" "$SCREEN_Y"; then
     echo "${RED}Act 1 FAILED: naive_click.py could not post mouse event (see message above).${RESET}" >&2
     exit 1
   fi
 
   sleep 0.2
   SNAP_AFTER="$(pilot snapshot --json)"
-  python3 - "$SNAP_AFTER" "$LOCAL_CX" "$LOCAL_CY" <<'PY'
+  "$PYTHON" - "$SNAP_AFTER" "$LOCAL_CX" "$LOCAL_CY" <<'PY'
 import json, sys
 nodes = json.loads(sys.argv[1]).get("nodes", [])
 by_id = {n.get("id"): n for n in nodes}
@@ -223,7 +211,7 @@ if (( run_act2 )); then
   assert_reset_state
   pilot click --id sync-btn >/dev/null
 
-  python3 -u - "$PILOT_BIN" "$SOCK" "$OUT_DIR" "$RED" "$GREEN" "$RESET" <<'PY'
+  "$PYTHON" -u - "$PILOT_BIN" "$SOCK" "$OUT_DIR" "$RED" "$GREEN" "$RESET" <<'PY'
 import json, os, subprocess, sys, time
 
 hold = float(os.environ.get("RACE_HOLD", "0") or 0)
@@ -305,7 +293,7 @@ PY
 
   echo "${BOLD}[race] Verifying timeline rejected entry${RESET}"
   kill -0 "$FOLLOW_PID"
-  python3 - "$OUT_DIR" <<'PY'
+  "$PYTHON" - "$OUT_DIR" <<'PY'
 import json, pathlib, sys, time
 
 out = pathlib.Path(sys.argv[1])
