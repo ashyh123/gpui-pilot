@@ -753,7 +753,9 @@ fn snapshot_since_preserves_baseline_on_ready_false_timeout_and_select_window_in
     let since = initial["revision"].clone();
 
     phase.store(1, Ordering::Release);
-    let timed_out = session.request(json!({"op":"snapshot","since":since,"timeout":0.15}));
+    // Allow headroom for the initial unchanged poll plus sleep/retry reserve on busy CI runners;
+    // at 0.15s, next_snapshot could exit after the first poll and return ok:true before phase 2.
+    let timed_out = session.request(json!({"op":"snapshot","since":since,"timeout":0.6}));
     assert_eq!(timed_out["ok"], false);
     assert_eq!(timed_out["code"], "failed");
 
