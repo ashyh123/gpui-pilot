@@ -699,20 +699,45 @@ impl Watch {
     }
 }
 
+fn emit_pilot(watch: &Rc<Watch>, w: &Window, cx: &mut App, data: Value) {
+    watch.flush_scroll();
+    watch.emit(id(w.window_handle()), "input", "pilot", data);
+    watch.schedule(cx);
+}
+
+fn pilot_rejected_data(op: &str, target_id: Option<&str>, reason: &str) -> Value {
+    json!({
+        "action": op,
+        "target": target_id.map_or("", safe_id),
+        "rejected": true,
+        "reason": reason,
+    })
+}
+
 pub(crate) fn pilot(w: &Window, cx: &mut App, node: &Value, action: &str, key: Option<&Keystroke>) {
     if let Some(watch) = watching(w, cx) {
         let focused = key.and_then(|_| target(w, None));
         let target = focused
             .as_deref()
             .unwrap_or_else(|| safe_id(node["id"].as_str().unwrap_or_default()));
-        watch.flush_scroll();
-        watch.emit(
-            id(w.window_handle()),
-            "input",
-            "pilot",
+        emit_pilot(
+            &watch,
+            w,
+            cx,
             json!({"action":action,"target":target,"key":key.and_then(shortcut)}),
         );
-        watch.schedule(cx);
+    }
+}
+
+pub(crate) fn pilot_rejected(
+    w: &Window,
+    cx: &mut App,
+    op: &str,
+    target_id: Option<&str>,
+    reason: &str,
+) {
+    if let Some(watch) = watching(w, cx) {
+        emit_pilot(&watch, w, cx, pilot_rejected_data(op, target_id, reason));
     }
 }
 
@@ -952,5 +977,57 @@ mod tests {
         let fallback = &q.events[1];
         assert!(fallback.to_string().len() <= MAX_EVENT);
         assert_eq!(fallback["data"], json!({"truncated": true}));
+    }
+
+    #[test]
+    fn rejected_pilot_event_sanitizes_target_and_keeps_monotonic_seq() {
+        let mut q = Queue::default();
+        q.push(json!({
+            "t_us": 100,
+            "window": 1,
+            "surface": 1,
+            "kind": "input",
+            "source": "pilot",
+            "data": pilot_rejected_data("click", Some("submit-btn"), "stale_ref")
+        }));
+        q.push(json!({
+            "t_us": 200,
+            "window": 1,
+            "surface": 1,
+            "kind": "input",
+            "source": "pilot",
+            "data": pilot_rejected_data("type", Some("https://example.com/secret value"), "stale_ref")
+        }));
+        q.push(json!({
+            "t_us": 300,
+            "window": 1,
+            "surface": 1,
+            "kind": "input",
+            "source": "pilot",
+            "data": pilot_rejected_data("press", None, "stale_ref")
+        }));
+
+        let batch = wait(&mut q, 0).recv().unwrap().unwrap();
+        let events = batch["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["seq"], 1);
+        assert_eq!(events[0]["kind"], "input");
+        assert_eq!(events[0]["source"], "pilot");
+        assert_eq!(
+            events[0]["data"],
+            json!({
+                "action": "click",
+                "target": "submit-btn",
+                "rejected": true,
+                "reason": "stale_ref"
+            })
+        );
+        assert_eq!(events[1]["seq"], 2);
+        assert_eq!(events[1]["data"]["target"], "redacted");
+        assert!(!events[1].to_string().contains("secret"));
+        assert!(events[1]["data"].get("text").is_none());
+        assert!(events[1]["data"].get("value").is_none());
+        assert_eq!(events[2]["seq"], 3);
+        assert_eq!(events[2]["data"]["target"], "");
     }
 }

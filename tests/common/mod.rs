@@ -1,4 +1,4 @@
-use gpui_pilot::protocol::Operation;
+use gpui_pilot::protocol::{ActionGuard, Operation};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,9 +42,13 @@ impl Drop for TempDir {
 #[allow(dead_code)]
 pub fn validate_ui_operation(params: &Value) -> Result<Operation, String> {
     let mut stripped = params.clone();
-    if let Some(map) = stripped.as_object_mut() {
+    let guard = stripped.as_object_mut().and_then(|map| {
         map.remove("window");
-        map.remove("guard");
+        map.remove("guard")
+    });
+    let op = serde_json::from_value::<Operation>(stripped).map_err(|e| e.to_string())?;
+    if let Some(guard) = guard {
+        serde_json::from_value::<ActionGuard>(guard).map_err(|e| e.to_string())?;
     }
-    serde_json::from_value::<Operation>(stripped).map_err(|e| e.to_string())
+    Ok(op)
 }
