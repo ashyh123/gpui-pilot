@@ -12,36 +12,6 @@ use gpui_component::{
 use gpui_pilot::{PilotServerBuilder, PilotServerHandle, SimpleHost};
 use std::path::PathBuf;
 
-struct CliArgs {
-    socket: PathBuf,
-    background: bool,
-}
-
-fn parse_args() -> CliArgs {
-    let mut socket = std::env::var_os("GPUI_PILOT_SOCKET")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("gpui-pilot-component-{}.sock", std::process::id()))
-        });
-    let mut background = std::env::var("GPUI_PILOT_BACKGROUND")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--socket" => {
-                if let Some(val) = args.next() {
-                    socket = PathBuf::from(val);
-                }
-            }
-            "--background" => background = true,
-            _ => {}
-        }
-    }
-    CliArgs { socket, background }
-}
-
 struct ComponentCheckView {
     last_submitted: String,
     input: Entity<InputState>,
@@ -150,10 +120,21 @@ impl Render for ComponentCheckView {
 }
 
 fn main() {
-    let args = parse_args();
+    let cli: Vec<String> = std::env::args().skip(1).collect();
+    let socket = cli
+        .windows(2)
+        .rev()
+        .find_map(|pair| (pair[0] == "--socket").then(|| PathBuf::from(&pair[1])))
+        .or_else(|| std::env::var_os("GPUI_PILOT_SOCKET").map(PathBuf::from))
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("gpui-pilot-component-{}.sock", std::process::id()))
+        });
+    let background = cli.iter().any(|arg| arg == "--background")
+        || std::env::var("GPUI_PILOT_BACKGROUND")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     gpui_platform::application().run(move |cx: &mut App| {
         gpui_component::init(cx);
-        if args.background {
+        if background {
             cx.begin_background_ui_review();
         }
         let options = WindowOptions {
@@ -165,16 +146,16 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            let pilot = PilotServerBuilder::new(&args.socket)
+            let pilot = PilotServerBuilder::new(&socket)
                 .install_prompt_builder(true)
                 .start(SimpleHost, cx)
                 .expect("bind Pilot socket");
-            eprintln!("Pilot socket: {}", args.socket.display());
+            eprintln!("Pilot socket: {}", socket.display());
             let view = cx.new(|cx| ComponentCheckView::new(pilot, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
         .detach_and_log_err(cx);
-        if !args.background {
+        if !background {
             cx.activate(true);
         }
     });
