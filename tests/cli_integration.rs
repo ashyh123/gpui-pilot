@@ -782,7 +782,6 @@ fn cli_source_location_and_duplicate_id_diagnostics() {
     );
 }
 
-}
 #[test]
 fn doctor_forwards_window_and_passes_strict_operation_decoding() {
     let dir = TempDir::new("gp-cli-doc-win");
