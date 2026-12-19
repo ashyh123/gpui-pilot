@@ -2,6 +2,8 @@
 
 //! BUG-103: fake a host that misses deadlines and sends plausible but unrelated replies.
 
+mod common;
+
 use gpui_pilot::client::{LazySession, SocketClient};
 use serde_json::{json, Value};
 use std::fs;
@@ -102,6 +104,11 @@ impl Peer {
         } else {
             assert_eq!(request["method"], "test_ui");
             assert_eq!(request["params"]["op"], op);
+            if op != "timeline" {
+                common::validate_ui_operation(&request["params"]).unwrap_or_else(|err| {
+                    panic!("invalid ui operation for {op}: {err}: {}", request["params"])
+                });
+            }
         }
         request
     }
@@ -111,6 +118,15 @@ impl Peer {
             self.0.get_mut(),
             "{}",
             json!({"id":request["id"],"result":result})
+        )
+        .unwrap();
+    }
+
+    fn reply_bad_request(&mut self, request: &Value, message: &str) {
+        writeln!(
+            self.0.get_mut(),
+            "{}",
+            json!({"id":request["id"],"error":{"code":"bad_request","message":message}})
         )
         .unwrap();
     }
@@ -388,6 +404,10 @@ fn batch(lines: &[&str], success: bool, presses: u64) -> Vec<Value> {
         }
         let req: Value = serde_json::from_str(&line).unwrap();
         let params = &req["params"];
+        if let Err(err) = common::validate_ui_operation(params) {
+            peer.reply_bad_request(&req, &err);
+            continue;
+        }
         match params["op"].as_str().unwrap() {
             "observe" => {
                 tick += 1;
@@ -468,6 +488,10 @@ fn watch_skips_token_noise_and_rejects_stale_cursors() {
                 break;
             }
             let req: Value = serde_json::from_str(&line).unwrap();
+            if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                peer.reply_bad_request(&req, &err);
+                continue;
+            }
             assert_eq!(req["params"]["op"], "observe");
             tick += 1;
             let mut view = frame();
@@ -633,6 +657,10 @@ fn batch_stops_on_mid_batch_disconnected_and_stale_ref_and_allows_wait_for_final
             break;
         }
         let req: Value = serde_json::from_str(&line).unwrap();
+        if let Err(err) = common::validate_ui_operation(&req["params"]) {
+            peer.reply_bad_request(&req, &err);
+            continue;
+        }
         match req["params"]["op"].as_str().unwrap() {
             "observe" => peer.reply(&req, frame()),
             "press" => {
@@ -674,6 +702,10 @@ fn snapshot_since_preserves_baseline_on_ready_false_timeout_and_select_window_in
                 break;
             }
             let req: Value = serde_json::from_str(&line).unwrap();
+            if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                peer.reply_bad_request(&req, &err);
+                continue;
+            }
             match req["params"]["op"].as_str().unwrap() {
                 "list_windows" => {
                     peer.reply(&req, json!({"windows":[{"window":2,"kind":"settings"}]}));
@@ -756,6 +788,10 @@ fn spawn_external_close_server(
                 break;
             }
             let req: Value = serde_json::from_str(&line).unwrap();
+            if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                peer.reply_bad_request(&req, &err);
+                continue;
+            }
             match req["params"]["op"].as_str().unwrap() {
                 "list_windows" => {
                     let windows = if window_2_open.load(AtomicOrdering::Acquire) {
@@ -886,6 +922,10 @@ fn slow_idle_watch_keeps_connection_and_returns_reusable_revision() {
                 break;
             }
             let req: Value = serde_json::from_str(&line).unwrap();
+            if let Err(err) = common::validate_ui_operation(&req["params"]) {
+                peer.reply_bad_request(&req, &err);
+                continue;
+            }
             match req["params"]["op"].as_str().unwrap() {
                 "observe" => {
                     if slow {

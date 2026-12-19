@@ -1,54 +1,52 @@
 # GPUI Pilot 开源计划书
 
-[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md)
+[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md) · [技术储备与设计备忘](future-directions.zh-CN.md)
 
-我们希望 GPUI 开发者能把一次意外的界面行为变成可重复运行的测试。开发者先亲手操作，沿时间线找到异常，再用 Rust、命令行或外部 AI 重走同一条路径，验证结果。
+**永久目标。** GPUI Pilot 是 **GPUI 生态里的 Playwright MCP / Chrome DevTools MCP**：以面向 Coding Agent / IDE 的自动化运行插件作为**产品入口**，以**极薄的原生 GPUI 底座**提供支撑。
 
-**第一个里程碑**是让独立维护者用 Pilot 在自己的应用里发现一个此前未知的界面缺陷，并让第二个人根据记录复现它。
+**采用验收标准**拆分为三项相互独立的信号（任何一项都不能替代另外两项）：（1）外部维护者或 Agent 离线发现或证明修好了一个真实界面问题；（2）第二位贡献者能从干净启动独立复现；（3）**开发者或 Agent 在后续界面改动中再次使用 Pilot**。
 
-## 开源范围
+## 范围与极薄底座边界
 
-Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。先服务于 macOS 上的 GPUI 应用开发者，让贡献者无需云端账号或模型就能复现问题。优先处理阻碍真实任务完成或影响测试可信度的问题。
+Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。优先服务 macOS 上的 GPUI 开发构建，保持本地离线可用，不捆绑模型或云端账号。
+
+原生底座严格收敛在五个原子原语：**Observe（观测）**、**Act（交互）**、**Capture（截图）**、**Wait/Verify（等待与断言）**、**Guard（护栏）**。更高层的工作流（探索性巡检、焦点/无障碍/窄窗走查、测试草稿沉淀）全部交给 Coding Agent + Skill 层，不把爬虫或重型前端塞进底座。
 
 ## 已有验证
 
-在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需要 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）的最小改动试用（仅改 `Cargo.toml` 和 `src/root.rs` 2 个源文件、共 +8 行），相关待加固问题已汇总至 [发布问题追踪](release-issues.md)。这些仍是本地验证结果，独立维护者接入与第二人复现仍有待验证。
+在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）与 `markverse-app/markverse` 的试用并记录在[发布问题追踪](release-issues.md)；外部独立复现与后续改动中的持续复用仍有待验证。
 
-## 第一阶段　让开发者写出第一个测试
+## 第一阶段　先让极薄底座完全可信
 
-**下一步**先选一个仓库外已有的小型 GPUI 应用，按[现有指南](embedding.md)接入，记录所有手工步骤，公开一份最小可运行的改动示例，再据此精简 API。
+- [x] 把启动服务所需的 Rust 代码缩减到几行（`PilotServer::start_from_env(cx)`），并在正式构建中保持套接字关闭（`#[cfg(not(debug_assertions))]` 返回 `Ok(None)`，见[接入指南](embedding.md)）。
+- [x] 修复 `gpui-pilot doctor` 协议不匹配（移除被 `Operation` 拒绝的 `"settled"` 字段、支持 `--window`、观测失败时显式报错而非返回空告警），并让全部集成测试 mock 强制走严格的 `Operation` 反序列化。
+- [x] 统一 `--batch`、`steps.json` 与 `report.md` 的失败报告（落盘批次级失败原因、目标窗口、`window_closed` 与超时补拍截图时机），并确保绑定在固定窗口上的 `expect` 在该窗口关闭后不会静默在另一窗口上判通过。
+- [x] 补齐高频 Agent 输入与安全缺口：在 `engine`、`client` 与 `is_interactive_control` 三处同步放行非密码类 `MultilineTextInput` 和 `SearchInput`；禁止 `Warning`/`Critical` 弹窗按 `enter` 盲目确认；在完成全链路导出物与截图脱敏验证前继续拦截 `PasswordInput`。
+- [x] 先用故意漏调 `cx.notify()` 的最小示例实测两重观测者效应（`engine::inspect` 强制重绘/禁缓存，以及 `--follow` 持续禁缓存），再决定钩子改造方案（[观测者效应实测报告](observer-effect-study.md)）。
 
-- [x] 把启动服务所需的 Rust 代码缩减到几行（`PilotServer::start_from_env(cx)`）。展示如何保存服务句柄、显式启用调试，以及在正式构建中关闭监听（`#[cfg(not(debug_assertions))]` 返回 `Ok(None)`，见[接入指南](embedding.md)）。
-- [x] 当套接字不存在（`gpui-pilot doctor` / `--follow`）、Cargo 补丁未生效（`scripts/prepare-gpui.py --check`）或控件缺少稳定标识（`doctor` / `snapshot` / `find`）时，给出具体的排查办法。
-- [ ] 让第一次使用 Pilot 的开发者只看文档完成接入。分开记录动手配置和等待下载、编译的时间，记录改动文件数、重试次数和第一次卡住的位置。
+## 第二阶段　打穿 Playwright MCP / IDE 插件入口
 
-**验收条件**是开发者能独立找到控件、执行一次操作、断言结果，并在时间线上定位这次变化。应用的正式版本应保持 Pilot 监听关闭。
+- [x] 升级 [src/mcp.rs](../src/mcp.rs)，使 `ui_screenshot` 直接返回 MCP 原生 `image` 内容块，并为 `ui_snapshot` 增加面向 Agent 的紧凑视图（必须保留 `value`、`hit`、`clickable`、`toggled`、`focused`、`disabled`、`expanded`），以全量 JSON 为基线对比漏控率与交互轮次。
+- [x] 升级定位歧义报错（`Expected one visible target, found N`），列出候选控件详情与 `within` 消歧建议，让 Agent 单轮自纠错。
+- [x] 通过本地私有实例自动发现与重编译/重启无感续连（`LazySession`），消灭手工复制 `GPUI_PILOT_SOCKET`。
+- [x] 交付开箱即用的 IDE / Coding Agent `.mcp.json` 模板（[docs/ide-mcp.md](ide-mcp.md)）与精悍的官方 Agent Skill（[skills/gpui-pilot/SKILL.md](../skills/gpui-pilot/SKILL.md)），覆盖自动接入、编译重启验证闭环、基于极薄原语的焦点/无障碍/窄窗走查及已知失败防误报校验。
+- [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用，并在对外提交 `zedis` 弹窗焦点问题前先完成四象限对照确认），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
 
-## 第二阶段　在三个独立应用中验证
+## 第三阶段　持续减薄 GPUI 补丁与接入摩擦
 
-选择三个由不同团队或个人维护、日常任务有差异的 GPUI 应用。排除 Sedna、仓库自带示例及同一应用的副本，尽量覆盖原生 GPUI 和 GPUI Kit。下表给出候选任务，实际目标由参与的维护者选定。
+- [x] 为每处补丁列出对应测试、关闭路径开销和可替代的公开 API（见 [GPUI 补丁清单](patch-inventory.md)）。
+- [ ] 扩展 `scripts/prepare-gpui.py --check`，在清单检查之外核对 Cargo 实际依赖解析结果（`cargo tree`），并补充针对 `gpui-pre`、fork 与 vendored GPUI 的 `git apply --3way` 实用指南。
+- [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，约 5 行），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
 
-| 应用类型 | 真实任务 | 可观察的成功条件 |
+## 暂缓项与重启门控
+
+| 暂缓投入项 | 当前暂缓理由 | 硬性重启条件 |
 | --- | --- | --- |
-| 编辑器 | 取消搜索后继续写作 | 焦点回到正文，输入内容只出现一次 |
-| 清单或任务管理器 | 从两个同名条目中删除一个，再撤销 | 被删条目恢复，另一个条目保持原样 |
-| 多窗口工具 | 打开检查器，修改设置后关闭 | 焦点回到原窗口，设置变化可见 |
-
-每个应用都先用[实时事件流](reference.md#follow-a-gpui-window)记录一次人工操作，再从相同初始状态出发，用 Pilot 重做。通过断言或应用可见状态独立核对结果。时间线上相邻的事件只能说明先后顺序。发现事件缺失时，先重新读取快照，再决定下一步操作。
-
-- [ ] 收集三份[试用记录](#试用记录)，保留受阻的尝试，单独统计成功接入的数量。
-- [ ] 每个应用至少完成一项可验证的任务。将失败归为应用缺陷、Pilot 限制、接入问题或待确认现象。
-- [ ] 请第二个人复现首个新发现的应用缺陷。尽量保留能触发失败的回归测试，并在修复后重跑。
-
-如果两个项目卡在同一个接入问题上，先修复并重试，再扩大试用范围。如果三个应用都跑通却没有发现缺陷，如实记录结果，首个里程碑仍待达成。
-
-## 第三阶段　减少对 GPUI 补丁的依赖
-
-- [x] 为每处补丁列出对应测试和可替代的公开 API。优先梳理界面帧读取、命中测试和输入观察，同时覆盖文字输入与后台运行。详见 [GPUI 补丁清单](patch-inventory.md)。
-- [ ] 根据试用中最常见的接入障碍，选一项小改动向 GPUI 上游提案。附上最小示例、失败测试，以及关闭观察时应有的行为。
-- [ ] 等受支持的 GPUI 版本提供等价能力后，移除对应补丁。重跑两组示例和受影响的外部任务，再更新兼容性说明。
-
-**进度指标**包括仍需保留的补丁接口数量和每次升级 GPUI 所需的适配工作。上游暂时无法支持的部分继续保留版本化补丁，注明限制。
+| 自主 UI 爬虫 / `ddmin` 复现缩减 | Agent + Skill 调用极薄原语即可完成探索，且避免底座承担爬虫误报维护债 | Agent + Skill 已被证实不足，且宿主支持确定性状态重置 |
+| 重型时光机 Web 查看器 / 多语言代码生成 | 尚未证实 `steps.json`、可编辑 JSONL 草稿与轻量 `timeline.html` 解释不清问题 | 出现具体外部复验案例表明现有摘要和 JSONL 无法定位原因，或用户明确需要生成 Rust 测试 |
+| 通用 AST/CST 补丁器（`cargo-pilot`） | 语法锚点命中不等于绘制生命周期语义等价 | 至少 2 个活跃外部项目卡在同一处补丁适配，且具备行为等价验证测试 |
+| `PasswordInput` 自动化与分级鉴权 | 明文输入可能落入 `steps.json`、报告或截图 | 先验证敏感内容绝不进入任何导出物、MCP 输出与截图 |
+| macOS 锁屏离屏补丁、Linux/Windows CI、NDP、DST、视觉回写 Rust | macOS 核心 IDE/Agent 高频复用尚未跑通 | 活跃 GPUI IDE/Agent 用户明确被 CI 阻塞，或出现第二个后端维护者共同推进 |
 
 ## 试用记录
 
@@ -56,8 +54,8 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 - 应用及提交版本、macOS、Rust、GPUI、可选的 Kit 版本和 Pilot 提交版本
 - 接入步骤、手工配置时间、构建时间、改动文件和阻塞点
-- 任务目标、初始状态、人工步骤、Pilot 步骤及重试次数
-- 预期和实际结果、断言、对应事件序号及事件缺口
+- 任务目标、初始状态、人工或 Agent 步骤、Pilot 步骤及重试次数
+- 预期和实际结果、断言、对应事件序号，以及后续界面改动是否再次使用
 - 复现次数、问题分类、独立确认结果、可选的问题或测试链接
 
-每次完成试用后，根据证据勾选进度，同步更新两种语言的计划书。使用开发构建和测试数据，原始记录与截图默认留在本地。Pilot 完成安装后仍可离线使用，模型始终运行在应用外部。
+每次完成试用后根据证据勾选进度，保持中英文计划书同步。原始轨迹、参数与截图默认留在本地。

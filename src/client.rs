@@ -413,9 +413,6 @@ impl Session {
         if target.is_null() && matches!(op, "press" | "resize") {
             target = json!({ "role": "Window" });
         }
-        if target.is_null() && op == "type" {
-            target = json!({ "role": "TextInput", "focused": true });
-        }
         if !has_ref(&target) {
             self.settle()?;
         }
@@ -426,14 +423,42 @@ impl Session {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let found = find(nodes, &target)?;
+        let found: Vec<Value> = if target.is_null() && op == "type" {
+            let focused_typeable: Vec<Value> = nodes
+                .iter()
+                .filter(|n| {
+                    n.get("focused").and_then(Value::as_bool) == Some(true)
+                        && n.get("role")
+                            .and_then(Value::as_str)
+                            .is_some_and(crate::protocol::is_typeable_role)
+                })
+                .cloned()
+                .collect();
+            if focused_typeable.is_empty()
+                && nodes.iter().any(|n| {
+                    n.get("focused").and_then(Value::as_bool) == Some(true)
+                        && n.get("role").and_then(Value::as_str) == Some("PasswordInput")
+                })
+            {
+                return Err(PilotError::bad_request(
+                    "PasswordInput text entry is blocked until secret redaction is enabled",
+                ));
+            }
+            focused_typeable
+        } else {
+            find(nodes, &target)?
+        };
         if found.len() != 1 {
-            return Err(PilotError::bad_request(format!(
-                "Expected one visible target, found {}",
-                found.len()
-            )));
+            return Err(PilotError::bad_request(
+                crate::protocol::format_target_error(nodes, &found, &target),
+            ));
         }
         let matched = &found[0];
+        if op == "type" && matched.get("role").and_then(Value::as_str) == Some("PasswordInput") {
+            return Err(PilotError::bad_request(
+                "PasswordInput text entry is blocked until secret redaction is enabled",
+            ));
+        }
         let matched_ref = matched.get("ref").and_then(Value::as_str).unwrap_or("");
         let index = nodes
             .iter()
@@ -485,6 +510,11 @@ impl Session {
             if err.code == code::STALE_REF {
                 if let Some(pinned) = pinned_before {
                     if self.selection_required && self.selected_window.is_none() {
+                        if expectation.is_some() {
+                            return Err(PilotError::stale_ref(format!(
+                                "Pinned window {pinned} closed before expectation could be verified; select a window explicitly to verify on another window"
+                            )));
+                        }
                         closed_window = Some(pinned);
                         self.selection_required = false;
                         self.observe(false, None, Duration::from_secs(5))?;
@@ -769,10 +799,18 @@ impl Session {
                     && (ACTIONS.contains(&op.as_str()) || op == "expect" || op == "wait_for")
                 {
                     match self.observe(true, None, Duration::from_secs(5)) {
-                        Ok(_) => {
+                        Ok(frame) => {
                             for (k, v) in self.summary() {
                                 out.insert(k, v);
                             }
+                            out.insert(
+                                "screenshot_timing".to_owned(),
+                                Value::String("post_error".to_owned()),
+                            );
+                            out.insert(
+                                "evidence_window".to_owned(),
+                                frame.get("window").cloned().unwrap_or(Value::Null),
+                            );
                         }
                         Err(ev_err) => {
                             out.insert(
@@ -825,6 +863,27 @@ impl Session {
         self.out_dir.join("report.md")
     }
 
+    pub fn out_dir(&self) -> &std::path::Path {
+        &self.out_dir
+    }
+
+    pub fn record_batch_error(
+        &mut self,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Result<(), PilotError> {
+        let msg = message.into();
+        self.trace.push(json!({
+            "step": self.trace.len() + 1,
+            "op": "batch",
+            "args": {},
+            "ok": false,
+            "code": code,
+            "error": msg,
+        }));
+        self.save()
+    }
+
     pub fn save(&self) -> Result<(), PilotError> {
         let steps_json = serde_json::to_string_pretty(&self.trace)
             .map_err(|e| PilotError::failed(e.to_string()))?;
@@ -847,15 +906,36 @@ impl Session {
             .iter()
             .filter(|s| s.get("ok").and_then(Value::as_bool) == Some(true))
             .count();
-        let failed = self
+        let failed_entries: Vec<&Value> = self
             .trace
             .iter()
             .filter(|s| s.get("ok").and_then(Value::as_bool) != Some(true))
-            .count();
+            .collect();
+        let failed = failed_entries.len();
+        let has_batch_failure = self.trace.iter().any(|s| {
+            s.get("op").and_then(Value::as_str) == Some("batch")
+                && s.get("ok").and_then(Value::as_bool) != Some(true)
+        });
 
-        let mut lines = vec![
-            "# GPUI Pilot UI Review".to_owned(),
-            String::new(),
+        let mut lines = vec!["# GPUI Pilot UI Review".to_owned(), String::new()];
+        if has_batch_failure || failed > 0 {
+            let summary = failed_entries
+                .iter()
+                .filter_map(|s| s.get("error").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let reason = if summary.is_empty() {
+                format!("{failed} failed request(s)")
+            } else {
+                summary
+            };
+            lines.push(format!("Result: FAILED ({reason})"));
+            lines.push(String::new());
+        } else if checks_ok > 0 && failed == 0 {
+            lines.push("Result: PASSED".to_owned());
+            lines.push(String::new());
+        }
+        lines.extend([
             format!(
                 "Dispatched {actions_ok} actions, assertions passed {checks_ok}/{}, failed requests {failed}.",
                 checks.len()
@@ -863,7 +943,7 @@ impl Session {
             String::new(),
             "Elapsed time covers tool execution only. Always verify outcomes with `expect`.".to_owned(),
             String::new(),
-        ];
+        ]);
 
         for (kind, title) in [
             ("defect", "Defects"),
@@ -918,10 +998,34 @@ impl Session {
                 .as_str()
                 .map(|outcome| format!("{outcome} · "))
                 .unwrap_or_default();
-            lines.push(format!("- {step} · `{op} {args}` · {outcome}{effect}"));
+            let window_tag = s
+                .get("window")
+                .and_then(Value::as_u64)
+                .map(|w| format!(" [window {w}]"))
+                .unwrap_or_default();
+            let closed_tag = s
+                .get("window_closed")
+                .and_then(Value::as_u64)
+                .map(|w| format!(" · window closed: {w}"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- {step} · `{op} {args}`{window_tag} · {outcome}{effect}{closed_tag}"
+            ));
             if let Some(shot) = s.get("screenshot").and_then(Value::as_str) {
+                let caption =
+                    if s.get("screenshot_timing").and_then(Value::as_str) == Some("post_error") {
+                        let win = s
+                            .get("evidence_window")
+                            .or_else(|| s.get("window"))
+                            .and_then(Value::as_u64)
+                            .map(|w| w.to_string())
+                            .unwrap_or_else(|| "unknown".to_owned());
+                        format!("Step {step} (captured after failure on window {win})")
+                    } else {
+                        format!("Step {step}")
+                    };
                 lines.push(String::new());
-                lines.push(format!("![Step {step}]({shot})"));
+                lines.push(format!("![{caption}]({shot})"));
                 lines.push(String::new());
             }
         }
@@ -932,10 +1036,18 @@ impl Session {
     }
 }
 
+enum SocketTarget {
+    Fixed(PathBuf),
+    Auto {
+        app: Option<String>,
+        pid: Option<u32>,
+    },
+}
+
 /// Lazily connects a `Session` on the first request and reconnects the transport after a
 /// transport error while preserving review state (`trace`, `notes`, `out_dir`, step numbering).
 pub struct LazySession {
-    socket: PathBuf,
+    target: SocketTarget,
     method: String,
     out_dir: PathBuf,
     session: Option<Session>,
@@ -944,28 +1056,65 @@ pub struct LazySession {
 impl LazySession {
     pub fn new(socket: PathBuf, method: impl Into<String>, out_dir: PathBuf) -> Self {
         Self {
-            socket,
+            target: SocketTarget::Fixed(socket),
             method: method.into(),
             out_dir,
             session: None,
         }
     }
 
+    pub fn new_auto(
+        app: Option<String>,
+        pid: Option<u32>,
+        method: impl Into<String>,
+        out_dir: PathBuf,
+    ) -> Self {
+        Self {
+            target: SocketTarget::Auto { app, pid },
+            method: method.into(),
+            out_dir,
+            session: None,
+        }
+    }
+
+    fn connect_client(&self) -> Result<SocketClient, PilotError> {
+        let socket = match &self.target {
+            SocketTarget::Fixed(path) => path.clone(),
+            SocketTarget::Auto { app, pid } => {
+                crate::discovery::resolve_instance(app.as_deref(), *pid)?.socket
+            }
+        };
+        let mut client = SocketClient::connect(&socket, self.method.clone())?;
+        client.hello()?;
+        Ok(client)
+    }
+
     pub fn request(&mut self, command: Value) -> Value {
-        if self.session.is_none() {
-            let mut client = match SocketClient::connect(&self.socket, self.method.clone()) {
+        let needs_connect = self.session.is_none()
+            || matches!(&self.target, SocketTarget::Auto { .. })
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(Session::transport_broken);
+        if needs_connect {
+            let client = match self.connect_client() {
                 Ok(c) => c,
                 Err(err) => return Value::Object(error_map(&err)),
             };
-            if let Err(err) = client.hello() {
-                return Value::Object(error_map(&err));
+            if let Some(session) = self.session.as_mut() {
+                session.replace_client(client);
+            } else {
+                self.session = match Session::new(client, self.out_dir.clone()) {
+                    Ok(session) => Some(session),
+                    Err(err) => return Value::Object(error_map(&err)),
+                };
             }
-            self.session = match Session::new(client, self.out_dir.clone()) {
-                Ok(session) => Some(session),
-                Err(err) => return Value::Object(error_map(&err)),
-            };
         }
         self.session.as_mut().unwrap().request(command)
+    }
+
+    pub fn out_dir(&self) -> &std::path::Path {
+        &self.out_dir
     }
 }
 

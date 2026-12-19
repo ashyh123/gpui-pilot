@@ -1,4 +1,7 @@
+mod common;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
+use common::TempDir;
 use gpui_pilot::mcp::MCP_PROTOCOL_VERSION;
 use gpui_pilot::protocol::PilotError;
 use gpui_pilot::server::{ServerConfig, UnixRpcServer};
@@ -8,34 +11,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const BIN: &str = env!("CARGO_BIN_EXE_gpui-pilot");
 const TINY_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82";
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &PathBuf {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 struct MockHostState {
     frame: u64,
@@ -51,6 +29,10 @@ fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostSt
     }));
     let state_bg = Arc::clone(&state);
     let server = UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         let mut st = state_bg.lock().unwrap();
         match op {
@@ -422,6 +404,10 @@ fn version_does_not_require_a_host() {
 
 fn spawn_mock_host_with_nodes(socket_path: PathBuf, nodes: Value) -> UnixRpcServer {
     UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
         let op = params.get("op").and_then(Value::as_str).unwrap_or("");
         match op {
             "list_windows" => {
@@ -456,9 +442,10 @@ fn spawn_mock_host_with_nodes(socket_path: PathBuf, nodes: Value) -> UnixRpcServ
 fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
     let dir = TempDir::new("gp-cli-sock-diag");
 
-    // 1. Missing --socket and GPUI_PILOT_SOCKET
+    // 1. Missing --socket and GPUI_PILOT_SOCKET (with isolated empty registry)
     let no_sock = Command::new(BIN)
         .args(["doctor"])
+        .env("GPUI_PILOT_REGISTRY_DIR", dir.path().join("empty-reg"))
         .env_remove("GPUI_PILOT_SOCKET")
         .output()
         .expect("run doctor without socket");
@@ -770,4 +757,320 @@ fn cli_source_location_and_duplicate_id_diagnostics() {
             && wait_err.contains("visible, hidden, focused, enabled, disabled, or hit"),
         "expected wait-for suggestion, got:\n{wait_err}"
     );
+}
+
+#[test]
+fn doctor_forwards_window_and_passes_strict_operation_decoding() {
+    let dir = TempDir::new("gp-cli-doc-win");
+    let sock = dir.path().join("doc-win.sock");
+    let seen_observe_params = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_bg = Arc::clone(&seen_observe_params);
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        match params.get("op").and_then(Value::as_str).unwrap_or("") {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 1, "kind": "primary", "title": "Main", "focused": true, "active": true },
+                        { "window": 2, "kind": "secondary", "title": "Inspector", "focused": false, "active": false }
+                    ]
+                })));
+            }
+            "observe" => {
+                seen_bg.lock().unwrap().push(params.clone());
+                let win_id = params.get("window").and_then(Value::as_u64).unwrap_or(1);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": win_id,
+                    "surface": win_id,
+                    "frame": 1,
+                    "layer": "primary",
+                    "focus": "",
+                    "state": { "window": win_id },
+                    "nodes": [
+                        {
+                            "key": "win",
+                            "id": "window-root",
+                            "role": "Window",
+                            "name": "Inspector",
+                            "bounds": [0, 0, 800, 600],
+                            "token": "t-win",
+                            "children": ["dup1", "dup2", "anon"]
+                        },
+                        {
+                            "key": "dup1",
+                            "id": "dup-btn",
+                            "role": "Button",
+                            "name": "First",
+                            "bounds": [10, 10, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-1",
+                            "children": []
+                        },
+                        {
+                            "key": "dup2",
+                            "id": "dup-btn",
+                            "role": "Button",
+                            "name": "Second",
+                            "bounds": [10, 50, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-2",
+                            "children": []
+                        },
+                        {
+                            "key": "anon",
+                            "id": "",
+                            "role": "Button",
+                            "name": "Unnamed",
+                            "bounds": [10, 90, 80, 30],
+                            "clickable": true,
+                            "hit": true,
+                            "token": "t-3",
+                            "children": []
+                        }
+                    ]
+                })));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unknown op: {other}")))),
+        }
+    })
+    .expect("bind doctor window mock");
+
+    let sock_s = sock.to_str().unwrap();
+    let out = run_cli(&["doctor", "--socket", sock_s, "--window", "2", "--json"]);
+    assert!(out.status.success(), "stderr: {}", stderr_str(&out));
+
+    let parsed: Value = serde_json::from_str(&stdout_str(&out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert_eq!(warnings.len(), 2, "expected 2 warnings, got: {parsed}");
+    assert!(warnings[0]
+        .as_str()
+        .is_some_and(|w| w.contains("lack a stable ID")));
+    assert!(warnings[1]
+        .as_str()
+        .is_some_and(|w| w.contains("#dup-btn (2x)")));
+
+    let observed = seen_observe_params.lock().unwrap();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0]["window"], 2);
+    assert_eq!(observed[0]["capture"], false);
+    assert!(observed[0].get("settled").is_none());
+}
+
+#[test]
+fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
+    let dir = TempDir::new("gp-cli-doc-err");
+    let sock = dir.path().join("doc-err.sock");
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        match params.get("op").and_then(Value::as_str).unwrap_or("") {
+            "list_windows" => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }
+                    ]
+                })));
+            }
+            "observe" => {
+                respond(Err(PilotError::bad_request("observe rejected by host")));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unknown op: {other}")))),
+        }
+    })
+    .expect("bind doctor observe-failure mock");
+
+    let sock_s = sock.to_str().unwrap();
+
+    // JSON mode must report diagnostics_checked: false, observation_error, and a warning
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(json_out.status.success(), "stderr: {}", stderr_str(&json_out));
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], false);
+    let obs_err = parsed["observation_error"]
+        .as_str()
+        .expect("observation_error string");
+    assert!(
+        obs_err.contains("observe rejected by host"),
+        "unexpected observation_error: {obs_err}"
+    );
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("control diagnostics skipped (observe failed:")
+                && w.contains("observe rejected by host")),
+        "expected observe failure warning in JSON, got: {parsed}"
+    );
+
+    // Text mode must print an explicit warning line instead of pretending to pass
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(text_out.status.success(), "stderr: {}", stderr_str(&text_out));
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: control diagnostics skipped (observe failed:")
+            && text.contains("observe rejected by host"),
+        "expected observe failure warning in text output, got:\n{text}"
+    );
+}
+
+fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) -> Output {
+    let mut child = Command::new(BIN)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--batch",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gpui-pilot --batch");
+    if let Some(mut stdin) = child.stdin.take() {
+        let payload = if lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", lines.join("\n"))
+        };
+        stdin.write_all(payload.as_bytes()).expect("write batch stdin");
+    }
+    child.wait_with_output().expect("wait gpui-pilot --batch")
+}
+
+#[test]
+fn cli_batch_reports_pass_and_failure_reasons_consistently() {
+    let dir = TempDir::new("gp-batch-report");
+    let sock = dir.path().join("pilot.sock");
+    let (_server, _state) = spawn_mock_host(sock.clone());
+
+    // (a) expect passes
+    let out_pass = dir.path().join("out-pass");
+    let res_pass = run_batch(
+        &sock,
+        &out_pass,
+        &[
+            r#"{"op":"snapshot"}"#,
+            r#"{"op":"expect","state":{"value":"initial"}}"#,
+        ],
+    );
+    assert!(
+        res_pass.status.success(),
+        "expected batch pass, stdout: {}, stderr: {}",
+        stdout_str(&res_pass),
+        stderr_str(&res_pass)
+    );
+    let report_pass = fs::read_to_string(out_pass.join("report.md")).expect("read pass report.md");
+    assert!(
+        report_pass.contains("Result: PASSED"),
+        "expected Result: PASSED in report.md, got:\n{report_pass}"
+    );
+    assert!(
+        report_pass.contains("assertions passed 1/1, failed requests 0."),
+        "expected 1/1 assertions in report.md, got:\n{report_pass}"
+    );
+    assert!(
+        report_pass.contains("[window 100]"),
+        "expected [window 100] annotation in report.md, got:\n{report_pass}"
+    );
+
+    // (b) expect fails -> report.md has failure reason & post_error screenshot timing
+    let out_fail = dir.path().join("out-fail");
+    let res_fail = run_batch(
+        &sock,
+        &out_fail,
+        &[
+            r#"{"op":"snapshot"}"#,
+            r#"{"op":"expect","state":{"value":"wrong"}}"#,
+        ],
+    );
+    assert!(!res_fail.status.success());
+    let report_fail = fs::read_to_string(out_fail.join("report.md")).expect("read fail report.md");
+    let steps_fail: Value =
+        serde_json::from_str(&fs::read_to_string(out_fail.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_fail.contains("Result: FAILED ("),
+        "expected Result: FAILED in report.md, got:\n{report_fail}"
+    );
+    assert!(
+        report_fail.contains("captured after failure on window 100"),
+        "expected post_error screenshot caption in report.md, got:\n{report_fail}"
+    );
+    let step2 = &steps_fail.as_array().unwrap()[1];
+    assert_eq!(step2["ok"], false);
+    assert_eq!(step2["screenshot_timing"], "post_error");
+    assert_eq!(step2["evidence_window"], 100);
+
+    // (c) missing final assertion -> both report.md and steps.json record the error
+    let out_missing = dir.path().join("out-missing");
+    let res_missing = run_batch(&sock, &out_missing, &[r#"{"op":"snapshot"}"#]);
+    assert!(!res_missing.status.success());
+    let report_missing =
+        fs::read_to_string(out_missing.join("report.md")).expect("read missing report.md");
+    let steps_missing: Value =
+        serde_json::from_str(&fs::read_to_string(out_missing.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_missing.contains("Result: FAILED (Batch requires an assertion after the last input)"),
+        "expected missing assertion Result: FAILED in report.md, got:\n{report_missing}"
+    );
+    assert!(
+        report_missing.contains("failed requests 1."),
+        "expected failed requests >= 1 in report.md, got:\n{report_missing}"
+    );
+    let batch_err_entry = steps_missing
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == "batch" && s["ok"] == false)
+        .expect("expected batch error entry in steps.json");
+    assert_eq!(
+        batch_err_entry["error"],
+        "Batch requires an assertion after the last input"
+    );
+
+    // (d) invalid JSONL line -> both report.md and steps.json record parse failure
+    let out_parse = dir.path().join("out-parse");
+    let res_parse = run_batch(
+        &sock,
+        &out_parse,
+        &[r#"{"op":"snapshot"}"#, "{not valid json"],
+    );
+    assert!(!res_parse.status.success());
+    let report_parse =
+        fs::read_to_string(out_parse.join("report.md")).expect("read parse report.md");
+    let steps_parse: Value =
+        serde_json::from_str(&fs::read_to_string(out_parse.join("steps.json")).unwrap()).unwrap();
+    assert!(
+        report_parse.contains("Result: FAILED ("),
+        "expected Result: FAILED in report.md, got:\n{report_parse}"
+    );
+    assert!(
+        report_parse.contains("failed requests 1."),
+        "expected failed requests >= 1 in report.md, got:\n{report_parse}"
+    );
+    let parse_err_entry = steps_parse
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["op"] == "batch" && s["ok"] == false)
+        .expect("expected batch parse error entry in steps.json");
+    assert_eq!(parse_err_entry["code"], "bad_request");
+    assert!(parse_err_entry["error"]
+        .as_str()
+        .is_some_and(|e| !e.is_empty()));
 }

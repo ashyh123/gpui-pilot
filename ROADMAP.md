@@ -1,63 +1,61 @@
 # GPUI Pilot roadmap
 
-[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md) · [Release Issues](docs/release-issues.md)
+[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md) · [Release Issues](docs/release-issues.md) · [Technical Notes (zh-CN)](docs/future-directions.zh-CN.md)
 
-Pilot helps GPUI developers turn a surprising interaction into a repeatable test. A developer can perform the task by hand, inspect what changed, then use Rust, the CLI or an external agent to repeat it and check the result.
+**Permanent North Star.** GPUI Pilot is the **Playwright MCP / Chrome DevTools MCP for the GPUI ecosystem**: a Coding Agent / IDE runtime plugin as the **product entry**, backed by an **ultra-thin native GPUI base**.
 
-**Our first adoption milestone** is an independent maintainer using Pilot in their own app to discover a previously unknown UI bug, reproduce it and share enough evidence for someone else to confirm it.
+**Adoption criteria** are tracked with three independent signals (none substitutes for the others): (1) an external maintainer or Agent catches or verifies a real UI fix offline, (2) a second person reproduces it from a clean launch, and (3) **the developer or Agent reuses Pilot on subsequent UI edits**.
 
-## Scope
+## Scope and thin-base boundary
 
-Keep the Rust library, CLI, MCP server and local timeline viewer open under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Focus on macOS GPUI development builds first. A contributor should be able to reproduce a report without a hosted account or a model. Prioritize issues that block a real workflow or make a test result unreliable.
+Keep the Rust library, CLI, MCP server, and local trace viewer open under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Focus on macOS GPUI development builds first, running locally and offline with no bundled model or hosted account.
+
+Keep the native base strictly limited to five atomic primitives: **Observe**, **Act**, **Capture**, **Wait/Verify**, and **Guard**. Higher-level workflows (exploratory checks, focus/a11y/narrow-viewport reviews, and test drafting) belong in the Coding Agent + Skill layer rather than bloating the base.
 
 ## Starting point
 
-At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently. The native host still needs a [GPUI patch](patches/gpui-0.3.0.patch). A local minimal-diff trial on `vicanso/zedis` (`7a22557`) integrated Pilot with +8 lines across 2 source files (`Cargo.toml` and `src/root.rs`) and surfaced the hardening backlog tracked in [docs/release-issues.md](docs/release-issues.md). These are local results; independent maintainer adoption and second-person reproduction remain open.
+At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) and [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently, while the native host still uses a [GPUI patch](patches/gpui-0.3.0.patch). Local trials on `vicanso/zedis` (`7a22557`) and `markverse-app/markverse` surfaced real findings and hardening items tracked in [docs/release-issues.md](docs/release-issues.md); independent external reproduction and repeat IDE/Agent use remain open.
 
-## 1. Make the first test easy
+## 1. Make the thin base trustworthy
 
-**Next change.** Take a small existing GPUI app outside this repository and publish the smallest working integration diff. Start with the [current embedding instructions](docs/embedding.md). Record each manual step before simplifying the API.
+- [x] Reduce server startup to a few lines (`PilotServer::start_from_env(cx)`), keeping the Pilot socket closed in release builds (`#[cfg(not(debug_assertions))]` returns `Ok(None)` in [docs/embedding.md](docs/embedding.md)).
+- [x] Fix `gpui-pilot doctor` protocol mismatch (drop unknown `"settled"` field rejected by `Operation`, honor `--window`, report observation failures explicitly instead of empty warnings) and enforce strict `Operation` deserialization across all integration-test mocks.
+- [x] Unify `--batch`, `steps.json`, and `report.md` failure reporting (persist batch-level failure reasons, target window, `window_closed`, and post-timeout screenshot timing), and ensure an `expect` bound to a pinned window cannot silently pass on another window after close.
+- [x] Close high-impact Agent input and safety gaps: support non-password `MultilineTextInput` and `SearchInput` across `engine`, `client`, and `is_interactive_control`; disable blind `enter` auto-confirm on `Warning`/`Critical` prompts; keep `PasswordInput` blocked until full artifact and screenshot redaction is verified.
+- [x] Measure the two-layer observer effect (`engine::inspect` forced redraw/cache bypass and `--follow` persistent cache bypass) with a minimal missing-`cx.notify()` app before designing hook changes ([docs/observer-effect-study.md](docs/observer-effect-study.md)).
 
-- [x] Reduce server startup to a few lines of Rust (`PilotServer::start_from_env(cx)`). Show where the handle lives, how to opt in and how to disable the listener in a release build (`#[cfg(not(debug_assertions))]` returns `Ok(None)` in [docs/embedding.md](docs/embedding.md)).
-- [x] Give actionable diagnostics for a missing socket (`gpui-pilot doctor` / `--follow`), an unused Cargo patch (`scripts/prepare-gpui.py --check`) and a control without a stable ID (`doctor` / `snapshot` / `find`).
-- [ ] Ask a developer unfamiliar with Pilot to follow the guide unaided. Record setup time separately from downloads and compilation, files changed, retries and the first point of confusion.
+## 2. Deliver the Playwright MCP / IDE plugin entry
 
-**Done when** that developer can inspect a control, perform one action, verify the resulting state and locate the change in the timeline. The integrated app must leave the Pilot socket closed in an ordinary release build.
+- [x] Upgrade [src/mcp.rs](src/mcp.rs) so `ui_screenshot` returns native MCP `image` content blocks and `ui_snapshot` offers an agent-focused compact view that retains `value`, `hit`, `clickable`, `toggled`, `focused`, `disabled`, and `expanded`, benchmarked against full JSON for miss rate and turn count.
+- [x] Upgrade ambiguous-locator failures (`Expected one visible target, found N`) with candidate details and `within` disambiguation hints so Agents self-correct in one turn.
+- [x] Remove manual `GPUI_PILOT_SOCKET` copy-paste via private local instance discovery and seamless reconnect across rebuild/restart (`LazySession`).
+- [x] Ship plug-and-play IDE / Coding Agent `.mcp.json` templates ([docs/ide-mcp.md](docs/ide-mcp.md)) and a concise official Agent Skill ([skills/gpui-pilot/SKILL.md](skills/gpui-pilot/SKILL.md)) covering setup, build-restart-verify loop, thin-primitive focus/a11y/narrow-viewport review, and known-failure anti-false-positive checks.
+- [ ] Run unaided setup and real Coding Agent loop trials across external apps (including at least one plain GPUI app without GPUI Kit, plus a controlled 4-way verification of the `zedis` modal focus case before filing externally), tracking setup time, build wait, retries, and repeat use on subsequent UI edits.
 
-## 2. Test three independent applications
+## 3. Keep thinning the GPUI patch
 
-Choose three separately maintained GPUI applications with different real workflows. Exclude Sedna, the bundled demos and copies of the same app. Aim to include both plain GPUI and GPUI Kit. The following are candidate tasks. Participating maintainers choose the actual goals.
+- [x] Map every patch hook to tests, disabled-path overhead, and candidate upstream GPUI APIs ([docs/patch-inventory.md](docs/patch-inventory.md)).
+- [ ] Extend `scripts/prepare-gpui.py --check` to verify the resolved Cargo graph (`cargo tree`) alongside manifests, and document practical `git apply --3way` steps for `gpui-pre`, forks, and vendored GPUI.
+- [ ] Submit the narrowest zero-overhead upstream GPUI PR first (`Window::dispatch_text_input`, ~5 lines), then local-only A11y frame inspection; remove each hook once a supported GPUI release provides equivalent behavior.
 
-| Application | Task | Observable result |
+## Deferred until real usage demands it
+
+| Deferred item | Why deferred now | Concrete gate to reconsider |
 | --- | --- | --- |
-| Editor | Cancel a search and resume typing | Focus returns to the document and the text appears once |
-| List or task manager | Delete one of two identically named items, then undo | The correct item returns and the other stays unchanged |
-| Multi-window tool | Open an inspector, change a setting and close it | The original window regains focus and shows the change |
-
-For each app, record a manual attempt with [the live stream](docs/reference.md#follow-a-gpui-window). Repeat from the same starting state via Pilot. Check the result independently with an assertion or visible app state. A nearby event alone cannot establish causality. If events are missing, take a new snapshot before deciding what to do.
-
-- [ ] Collect three [field reports](#field-report), including blocked attempts. Track successful integrations separately.
-- [ ] Complete at least one verified workflow in each app. Classify failures as application defects, Pilot limitations, setup problems or unresolved findings.
-- [ ] Have a second person reproduce the first newly discovered application defect. Preserve a failing regression test where possible and run it again after the fix.
-
-If the same setup problem blocks two projects, fix it and retry before expanding the trial. If all three workflows succeed without finding a bug, report that result and keep the first adoption milestone open.
-
-## 3. Reduce the GPUI patch
-
-- [x] Map each hook to a test and a public API alternative, starting with frame inspection, hit testing and input observation. Include text entry and background operation in the inventory. See [docs/patch-inventory.md](docs/patch-inventory.md).
-- [ ] Use the most common integration obstacle to select one small upstream proposal. Include a minimal app, a failing test and the expected behavior with observation disabled.
-- [ ] Remove a hook once a supported GPUI release provides equivalent behavior. Run both demo suites and the affected external workflow before updating the compatibility guide.
-
-**Progress measure.** Record the number of hooks still required and the work needed for each GPUI upgrade. If an upstream change is unavailable, keep the versioned patch and document the limitation.
+| Autonomous UI crawler / `ddmin` shrinker | Agent + Skill over thin primitives covers exploration without false-positive crawler maintenance | Agent + Skill proves insufficient and target hosts support deterministic state reset |
+| Heavy Time-Travel Web Trace Viewer / multi-language test codegen | `steps.json`, editable JSONL drafts, and lightweight `timeline.html` have not yet failed real reproduction | Concrete reproduction cases show existing summaries and JSONL cannot explain failures |
+| Universal AST/CST patcher (`cargo-pilot`) | Syntax-anchor matches do not guarantee draw-lifecycle semantic equivalence | Two or more active external projects hit the same recurring patch conflict, backed by equivalence tests |
+| `PasswordInput` automation & capability-scoped auth | Plaintext inputs can leak into `steps.json`, reports, and screenshots | Full secret redaction across `steps.json`, reports, MCP outputs, and screenshots is verified |
+| Lock-screen macOS renderer patches, Linux/Windows CI, NDP, DST, visual-to-Rust | Core macOS IDE/Agent repeat use is not yet proven | Active GPUI IDE/Agent users are concretely blocked by CI, or a second backend maintainer commits |
 
 ## Field report
 
 Copy this outline into a local note. Share only a redacted summary with the project owner's permission.
 
 - App and revision, macOS, Rust, GPUI, Kit if used, and Pilot revision
-- Setup steps, active setup time, build time, changed files and blockers
-- Goal, initial state, manual steps, Pilot steps and retries
-- Expected and observed results, assertion, relevant event numbers and any gaps
-- Reproduction count, classification, independent confirmation and optional issue or test link
+- Setup steps, active setup time, build time, changed files, and blockers
+- Goal, initial state, manual or Agent steps, Pilot steps, and retries
+- Expected and observed results, assertion, relevant event numbers, and whether reused on a subsequent UI edit
+- Reproduction count, classification, independent confirmation, and optional issue or test link
 
-Update the roadmap checkboxes with evidence as trials finish. Keep both language versions in sync. Use development builds with test data. Leave raw traces and screenshots local by default. Pilot stays usable offline after setup, with any model running outside the application.
+Update the roadmap checkboxes with evidence as trials finish, keeping both language versions in sync. Leave raw traces, parameters, and screenshots local by default.

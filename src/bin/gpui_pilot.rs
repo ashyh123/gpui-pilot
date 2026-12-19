@@ -1,9 +1,10 @@
 //! Native CLI and stdio MCP server for `gpui-pilot`.
 
 use gpui_pilot::client::{LazySession, Session, SocketClient};
+use gpui_pilot::discovery::{self, InstanceRecord};
 use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
-use gpui_pilot::protocol::PilotError;
+use gpui_pilot::protocol::{code, PilotError};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -19,6 +20,7 @@ const DEFAULT_OUT_DIR: &str = "target/gpui-pilot";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subcommand {
+    Ps,
     Shell,
     Mcp,
     Doctor,
@@ -39,6 +41,7 @@ enum Subcommand {
 impl Subcommand {
     fn from_name(name: &str) -> Option<Self> {
         match name {
+            "ps" => Some(Self::Ps),
             "shell" => Some(Self::Shell),
             "mcp" => Some(Self::Mcp),
             "doctor" => Some(Self::Doctor),
@@ -60,6 +63,7 @@ impl Subcommand {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::Ps => "ps",
             Self::Shell => "shell",
             Self::Mcp => "mcp",
             Self::Doctor => "doctor",
@@ -176,6 +180,8 @@ struct Config {
     subcommand: Subcommand,
     explicit_subcommand: bool,
     socket: Option<PathBuf>,
+    app: Option<String>,
+    pid: Option<u32>,
     method: String,
     out_dir: PathBuf,
     window: Option<u64>,
@@ -203,7 +209,9 @@ USAGE:
 
 GLOBAL OPTIONS:
     --socket <path>     Unix socket exposed by the target GPUI app
-                        (env: GPUI_PILOT_SOCKET)
+                        (optional when a single app is running; env: GPUI_PILOT_SOCKET)
+    --app <name>        Select discovered instance matching app name
+    --pid <pid>         Select discovered instance matching process id
     --method <name>     JSON-RPC method name (default: {DEFAULT_METHOD})
                         (env: GPUI_PILOT_METHOD)
     --out <dir>         Output directory for report.md, steps.json, and PNGs
@@ -217,6 +225,7 @@ GLOBAL OPTIONS:
     -h, --help          Show help (use `<subcommand> --help` for details)
 
 SUBCOMMANDS:
+    ps                  List running discoverable gpui-pilot instances
     doctor              Verify socket connectivity, hello handshake, and windows
     windows             List open inspectable windows
     snapshot            Print the settled accessibility tree (no screenshot)
@@ -259,6 +268,18 @@ SELECTOR OPTIONS:
 
 fn print_subcommand_help(sub: Subcommand) {
     let text = match sub {
+        Subcommand::Ps => {
+            "\
+USAGE: gpui-pilot ps [--json] [--app <name>] [--pid <pid>]
+
+List running discoverable gpui-pilot instances in the private per-user registry
+directory (GPUI_PILOT_REGISTRY_DIR or <tmp>/gpui-pilot-<uid>). Dead or stale
+entries owned by the current user are cleaned up automatically.
+
+EXAMPLE:
+    gpui-pilot ps
+    gpui-pilot ps --json --app my-app"
+        }
         Subcommand::Doctor => {
             "\
 USAGE: gpui-pilot doctor [GLOBAL OPTIONS]
@@ -480,7 +501,11 @@ fn parse_f32(flag: &str, value: &str) -> Result<f32, String> {
 
 fn parse_args() -> Result<Config, String> {
     let env_socket = env::var_os("GPUI_PILOT_SOCKET")
-        .filter(|v| !v.is_empty())
+        .filter(|v| {
+            let text = v.to_string_lossy();
+            let trimmed = text.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")
+        })
         .map(PathBuf::from);
     let env_method = env::var("GPUI_PILOT_METHOD")
         .ok()
@@ -496,6 +521,8 @@ fn parse_args() -> Result<Config, String> {
         subcommand: Subcommand::Shell,
         explicit_subcommand: false,
         socket: env_socket,
+        app: None,
+        pid: None,
         method: env_method,
         out_dir: env_out,
         window: None,
@@ -535,6 +562,18 @@ fn parse_args() -> Result<Config, String> {
             "--socket" => {
                 let val = args.next().ok_or("missing value for --socket")?;
                 cfg.socket = Some(PathBuf::from(val));
+            }
+            "--app" => {
+                cfg.app = Some(args.next().ok_or("missing value for --app")?);
+            }
+            "--pid" => {
+                let val = args.next().ok_or("missing value for --pid")?;
+                let pid = val
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or_else(|| format!("invalid pid '{val}' for --pid"))?;
+                cfg.pid = Some(pid);
             }
             "--method" => {
                 cfg.method = args.next().ok_or("missing value for --method")?;
@@ -719,8 +758,7 @@ fn open_session(cfg: &Config, socket: &Path) -> Result<Session, String> {
     Ok(session)
 }
 
-fn run_mcp(socket: PathBuf, method: String, out_dir: PathBuf) -> ExitCode {
-    let mut lazy = LazySession::new(socket, method, out_dir);
+fn run_mcp(mut lazy: LazySession) -> ExitCode {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -748,6 +786,11 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
+            if batch {
+                let msg = "Failed to read batch input from stdin";
+                emit_json(&json!({ "ok": false, "error": msg }));
+                let _ = session.record_batch_error(code::FAILED, msg);
+            }
             failed = true;
             break;
         };
@@ -757,8 +800,10 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
         let command: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(e) => {
-                emit_json(&json!({ "ok": false, "error": e.to_string() }));
+                let msg = e.to_string();
+                emit_json(&json!({ "ok": false, "error": &msg }));
                 if batch {
+                    let _ = session.record_batch_error(code::BAD_REQUEST, msg);
                     failed = true;
                     break;
                 }
@@ -782,15 +827,83 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
         }
     }
     if batch && !failed && !verified {
+        let msg = "Batch requires an assertion after the last input";
         emit_json(&json!({
             "ok": false,
-            "error": "Batch requires an assertion after the last input"
+            "error": msg
         }));
+        let _ = session.record_batch_error(code::BAD_REQUEST, msg);
         failed = true;
     }
     emit_json(&json!({ "report": session.report_path().display().to_string() }));
     if failed {
         return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn format_instances_table(instances: &[InstanceRecord]) -> String {
+    if instances.is_empty() {
+        return "No running gpui-pilot instances found.\n\
+                hint: start the target GPUI app in a debug build with `--features pilot` and set \
+                GPUI_PILOT=1 (or GPUI_PILOT_SOCKET=auto / /path/to/app.sock)."
+            .to_owned();
+    }
+
+    let rows: Vec<[String; 4]> = instances
+        .iter()
+        .map(|rec| {
+            [
+                rec.pid.to_string(),
+                rec.app.clone(),
+                rec.method.clone(),
+                rec.socket.display().to_string(),
+            ]
+        })
+        .collect();
+    let headers = ["PID", "APP", "METHOD", "SOCKET"];
+    let mut widths = [headers[0].len(), headers[1].len(), headers[2].len()];
+    for row in &rows {
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = (*w).max(row[i].len());
+        }
+    }
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format!(
+        "{:<w0$}  {:<w1$}  {:<w2$}  {}",
+        headers[0],
+        headers[1],
+        headers[2],
+        headers[3],
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+    ));
+    for row in &rows {
+        lines.push(format!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {}",
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+        ));
+    }
+    lines.join("\n")
+}
+
+fn run_ps(cfg: &Config) -> ExitCode {
+    let instances = discovery::filter_instances(
+        discovery::discover_instances(),
+        cfg.app.as_deref(),
+        cfg.pid,
+    );
+    if cfg.json_output {
+        emit_json(&json!({ "ok": true, "instances": instances }));
+    } else {
+        println!("{}", format_instances_table(&instances));
     }
     ExitCode::SUCCESS
 }
@@ -825,7 +938,7 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
 
-    let (unstable, duplicates) = collect_doctor_id_diagnostics(&mut client, window_count);
+    let diagnostics = collect_doctor_id_diagnostics(&mut client, window_count, cfg.window);
 
     if cfg.json_output {
         let mut out = json!({
@@ -836,35 +949,69 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
             "window_count": window_count,
             "windows": windows_res.get("windows").cloned().unwrap_or_else(|| json!([])),
         });
-        let warnings = build_doctor_warnings(&unstable, &duplicates);
-        if !warnings.is_empty() {
-            out["warnings"] = json!(warnings);
+        match &diagnostics {
+            DoctorDiagnostics::SkippedNoWindows => {
+                out["diagnostics_checked"] = json!(false);
+            }
+            DoctorDiagnostics::Checked {
+                unstable,
+                duplicates,
+            } => {
+                out["diagnostics_checked"] = json!(true);
+                let warnings = build_doctor_warnings(unstable, duplicates);
+                if !warnings.is_empty() {
+                    out["warnings"] = json!(warnings);
+                }
+            }
+            DoctorDiagnostics::ObserveFailed(err) => {
+                out["diagnostics_checked"] = json!(false);
+                out["observation_error"] = json!(err);
+                out["warnings"] = json!([format!(
+                    "control diagnostics skipped (observe failed: {err})"
+                )]);
+            }
         }
         emit_json(&out);
     } else {
-        print_doctor_text(cfg, socket, &hello, window_count, &unstable, &duplicates);
+        print_doctor_text(cfg, socket, &hello, window_count, &diagnostics);
     }
     ExitCode::SUCCESS
+}
+
+enum DoctorDiagnostics {
+    SkippedNoWindows,
+    Checked {
+        unstable: Vec<UnstableControl>,
+        duplicates: Vec<(String, usize)>,
+    },
+    ObserveFailed(String),
 }
 
 fn collect_doctor_id_diagnostics(
     client: &mut SocketClient,
     window_count: usize,
-) -> (Vec<UnstableControl>, Vec<(String, usize)>) {
+    window: Option<u64>,
+) -> DoctorDiagnostics {
     if window_count == 0 {
-        return (Vec::new(), Vec::new());
+        return DoctorDiagnostics::SkippedNoWindows;
     }
-    let obs = match client.call_ui(json!({ "op": "observe", "capture": false, "settled": false })) {
+    let mut req = json!({ "op": "observe", "capture": false });
+    if let Some(w) = window {
+        req["window"] = json!(w);
+    }
+    let obs = match client.call_ui(req) {
         Ok(v) => v,
-        Err(_) => return (Vec::new(), Vec::new()),
+        Err(e) => return DoctorDiagnostics::ObserveFailed(e.to_string()),
     };
     let Some(nodes) = obs.get("nodes").and_then(Value::as_array) else {
-        return (Vec::new(), Vec::new());
+        return DoctorDiagnostics::ObserveFailed(
+            "observe response missing nodes array".to_owned(),
+        );
     };
-    (
-        find_unstable_id_controls(nodes),
-        find_duplicate_interactive_ids(nodes),
-    )
+    DoctorDiagnostics::Checked {
+        unstable: find_unstable_id_controls(nodes),
+        duplicates: find_duplicate_interactive_ids(nodes),
+    }
 }
 
 fn build_doctor_warnings(
@@ -896,8 +1043,7 @@ fn print_doctor_text(
     socket: &Path,
     hello: &Value,
     window_count: usize,
-    unstable: &[UnstableControl],
-    duplicates: &[(String, usize)],
+    diagnostics: &DoctorDiagnostics,
 ) {
     let protocol = hello
         .get("protocol")
@@ -917,21 +1063,34 @@ fn print_doctor_text(
     }
     println!("method: {}", cfg.method);
     println!("windows: {window_count}");
-    if !unstable.is_empty() {
-        let preview = format_unstable_preview(unstable, 3);
-        println!(
-            "warning: {} interactive control(s) lack a stable ID ({preview})",
-            unstable.len()
-        );
-        println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
-    }
-    if !duplicates.is_empty() {
-        let preview = format_duplicate_preview(duplicates, 3);
-        println!(
-            "warning: {} duplicate interactive ID(s) ({preview})",
-            duplicates.len()
-        );
-        println!("hint: give each interactive control a unique .id(\"...\")");
+    match diagnostics {
+        DoctorDiagnostics::SkippedNoWindows => {
+            println!("info: control diagnostics skipped (no open windows)");
+        }
+        DoctorDiagnostics::Checked {
+            unstable,
+            duplicates,
+        } => {
+            if !unstable.is_empty() {
+                let preview = format_unstable_preview(unstable, 3);
+                println!(
+                    "warning: {} interactive control(s) lack a stable ID ({preview})",
+                    unstable.len()
+                );
+                println!("hint: add .id(\"my-control\").role(Role::Button).aria_label(\"...\")");
+            }
+            if !duplicates.is_empty() {
+                let preview = format_duplicate_preview(duplicates, 3);
+                println!(
+                    "warning: {} duplicate interactive ID(s) ({preview})",
+                    duplicates.len()
+                );
+                println!("hint: give each interactive control a unique .id(\"...\")");
+            }
+        }
+        DoctorDiagnostics::ObserveFailed(err) => {
+            println!("warning: control diagnostics skipped (observe failed: {err})");
+        }
     }
 }
 
@@ -1161,6 +1320,7 @@ fn is_interactive_control(node: &Value) -> bool {
         role,
         "Button"
             | "TextInput"
+            | "MultilineTextInput"
             | "PasswordInput"
             | "SearchInput"
             | "CheckBox"
@@ -1308,6 +1468,7 @@ fn with_ok(value: Value) -> Value {
 
 fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
     let result: Result<Value, String> = match cfg.subcommand {
+        Subcommand::Ps => unreachable!("ps handled before opening session"),
         Subcommand::Shell => return run_shell(session, cfg.batch),
         Subcommand::Mcp => unreachable!("mcp handled before opening session"),
         Subcommand::Doctor => unreachable!("doctor handled before opening session"),
@@ -1470,7 +1631,7 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
                 .map_or(0, Vec::len);
             println!("ok: state '{}' matched {count} node(s)", cfg.state);
         }
-        Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
+        Subcommand::Ps | Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
     }
 }
 
@@ -1515,14 +1676,25 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let Some(socket) = cfg.socket.clone() else {
-        emit_error(
-            cfg.json_output,
-            "--socket <path> or GPUI_PILOT_SOCKET is required (try --help)\n\
-             hint: start the target GPUI app in a debug build with `--features pilot` and set:\n  \
-             export GPUI_PILOT_SOCKET=/path/to/app.sock",
-        );
-        return ExitCode::from(2);
+    if cfg.subcommand == Subcommand::Ps {
+        return run_ps(&cfg);
+    }
+    if cfg.subcommand == Subcommand::Mcp && !cfg.follow {
+        let lazy = match cfg.socket.clone() {
+            Some(socket) => LazySession::new(socket, cfg.method, cfg.out_dir),
+            None => LazySession::new_auto(cfg.app, cfg.pid, cfg.method, cfg.out_dir),
+        };
+        return run_mcp(lazy);
+    }
+    let socket = match cfg.socket.clone() {
+        Some(socket) => socket,
+        None => match discovery::resolve_instance(cfg.app.as_deref(), cfg.pid) {
+            Ok(rec) => rec.socket,
+            Err(err) => {
+                emit_error(cfg.json_output, &err.to_string());
+                return ExitCode::from(1);
+            }
+        },
     };
 
     if cfg.follow {
@@ -1544,7 +1716,7 @@ fn main() -> ExitCode {
         };
     }
     if cfg.subcommand == Subcommand::Mcp {
-        return run_mcp(socket, cfg.method, cfg.out_dir);
+        unreachable!("mcp handled before socket resolution");
     }
     if cfg.subcommand == Subcommand::Doctor {
         return run_doctor(&cfg, &socket);

@@ -7,6 +7,8 @@ use gpui_platform_macos as _;
 #[cfg(unix)]
 pub mod client;
 pub mod compositor;
+#[cfg(unix)]
+pub mod discovery;
 pub mod locator;
 pub mod mcp;
 pub mod protocol;
