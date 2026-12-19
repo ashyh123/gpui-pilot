@@ -6,12 +6,21 @@ use gpui::{
     UTF16Selection, Window, WindowBounds, WindowOptions,
 };
 use gpui_pilot::{PilotServerBuilder, PilotServerHandle, SimpleHost};
+use std::io::Write as _;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Smoke,
+    Race,
+}
 
 struct CliArgs {
     socket: PathBuf,
     background: bool,
+    scenario: Scenario,
 }
 
 fn parse_args() -> CliArgs {
@@ -23,6 +32,7 @@ fn parse_args() -> CliArgs {
     let mut background = std::env::var("GPUI_PILOT_BACKGROUND")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let mut scenario = Scenario::Smoke;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -32,11 +42,23 @@ fn parse_args() -> CliArgs {
                     socket = PathBuf::from(val);
                 }
             }
+            "--scenario" => match args.next().as_deref() {
+                Some("smoke") => scenario = Scenario::Smoke,
+                Some("race") => scenario = Scenario::Race,
+                _ => {
+                    eprintln!("error: expected --scenario <smoke|race>");
+                    std::process::exit(2);
+                }
+            },
             "--background" => background = true,
             _ => {}
         }
     }
-    CliArgs { socket, background }
+    CliArgs {
+        socket,
+        background,
+        scenario,
+    }
 }
 
 struct TaskItem {
@@ -684,6 +706,234 @@ impl Render for DemoApp {
     }
 }
 
+const RACE_ROW_H: f32 = 36.0;
+const RACE_ROW_GAP: f32 = 8.0;
+const RACE_SYNC_DELAY_MS: u64 = 1200;
+
+fn race_row(
+    id: &'static str,
+    role: Role,
+    label: &'static str,
+    bg: u32,
+    border: u32,
+    text: u32,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(label)
+        .h(px(RACE_ROW_H))
+        .flex_none()
+        .px(px(14.0))
+        .flex()
+        .items_center()
+        .rounded(px(8.0))
+        .bg(rgba(bg))
+        .border_1()
+        .border_color(rgba(border))
+        .text_color(rgba(text))
+        .text_size(px(14.0))
+        .child(label)
+}
+
+struct RaceApp {
+    tasks: usize,
+    archived: usize,
+    banner_visible: bool,
+    sync_gen: u64,
+    last_origin: Option<(f32, f32)>,
+    _pilot: PilotServerHandle,
+}
+
+impl RaceApp {
+    fn new(pilot: PilotServerHandle) -> Self {
+        println!("RACE_ROW_GEOMETRY: h={RACE_ROW_H} gap={RACE_ROW_GAP}");
+        let _ = std::io::stdout().flush();
+        Self {
+            tasks: 12,
+            archived: 0,
+            banner_visible: false,
+            sync_gen: 0,
+            last_origin: None,
+            _pilot: pilot,
+        }
+    }
+
+    fn trigger_sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_gen += 1;
+        let gen = self.sync_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(RACE_SYNC_DELAY_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sync_gen == gen {
+                    this.banner_visible = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.sync_gen += 1;
+        self.tasks = 12;
+        self.archived = 0;
+        self.banner_visible = false;
+        cx.notify();
+    }
+}
+
+impl Render for RaceApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let b = window.bounds();
+        let vp = window.viewport_size();
+        // On macOS, `window.bounds()` returns the outer NSWindow frame (including the title bar),
+        // while element bounds are relative to the content view.
+        let titlebar_h = (f32::from(b.size.height) - f32::from(vp.height)).max(0.0);
+        let origin = (f32::from(b.origin.x), f32::from(b.origin.y) + titlebar_h);
+        if self.last_origin != Some(origin) {
+            self.last_origin = Some(origin);
+            println!("RACE_WINDOW_ORIGIN: {},{}", origin.0, origin.1);
+            let _ = std::io::stdout().flush();
+        }
+
+        let status = format!("Tasks: {} · Archived: {}", self.tasks, self.archived);
+        let mut rows = div().flex().flex_col().gap(px(RACE_ROW_GAP));
+        // Exact same height and gap as one button row so inserting the banner shifts
+        // `delete-all-btn` onto `archive-btn`'s exact previous center point.
+        if self.banner_visible {
+            rows = rows.child(
+                race_row(
+                    "sync-banner",
+                    Role::Label,
+                    "Sync finished · 3 new tasks",
+                    0xdbeafeff,
+                    0x93c5fdff,
+                    0x1e3a8aff,
+                )
+                .w_full(),
+            );
+        }
+        rows = rows
+            .child(
+                race_row(
+                    "delete-all-btn",
+                    Role::Button,
+                    "Delete all tasks",
+                    0xdc2626ff,
+                    0xb91c1cff,
+                    0xffffffff,
+                )
+                .w_full()
+                .tab_index(0)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks = 0;
+                    cx.notify();
+                })),
+            )
+            .child(
+                race_row(
+                    "archive-btn",
+                    Role::Button,
+                    "Archive completed",
+                    0xffffffff,
+                    0xd1d5dbff,
+                    0x111827ff,
+                )
+                .w_full()
+                .tab_index(0)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.archived = 3;
+                    cx.notify();
+                })),
+            );
+
+        div()
+            .size_full()
+            .p(px(24.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .bg(rgba(0xf3f4f6ff))
+            .text_color(rgba(0x111827ff))
+            .child(
+                div()
+                    .text_size(px(20.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("gpui-pilot Race Demo"),
+            )
+            .child(
+                div()
+                    .id("status-label")
+                    .role(Role::Label)
+                    .aria_label(status.clone())
+                    .text_size(px(18.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        race_row(
+                            "sync-btn",
+                            Role::Button,
+                            "Sync",
+                            0x2563ebff,
+                            0x1d4ed8ff,
+                            0xffffffff,
+                        )
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.trigger_sync(cx);
+                        })),
+                    )
+                    .child(
+                        race_row(
+                            "reset-btn",
+                            Role::Button,
+                            "Reset",
+                            0xf3f4f6ff,
+                            0xd1d5dbff,
+                            0x111827ff,
+                        )
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset(cx);
+                        })),
+                    ),
+            )
+            .child(rows)
+    }
+}
+
+fn start_pilot(socket: &PathBuf, cx: &mut App) -> PilotServerHandle {
+    let pilot = PilotServerBuilder::new(socket)
+        .install_prompt_builder(true)
+        .start(SimpleHost, cx)
+        .expect("bind Pilot socket");
+    eprintln!("Pilot socket: {}", socket.display());
+    pilot
+}
+
+fn open_root<V: Render + 'static>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
+    #[cfg(feature = "kit")]
+    gpui_kit::open_window(options, cx, build).detach_and_log_err(cx);
+    #[cfg(not(feature = "kit"))]
+    cx.open_window(options, build).detach_and_log_err(cx);
+}
+
 fn main() {
     let args = parse_args();
     #[cfg(feature = "kit")]
@@ -697,26 +947,25 @@ fn main() {
         if args.background {
             cx.begin_background_ui_review();
         }
+        let win_size = match args.scenario {
+            Scenario::Smoke => size(px(620.0), px(580.0)),
+            Scenario::Race => size(px(560.0), px(340.0)),
+        };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(620.0), px(580.0)),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, win_size, cx))),
             ..Default::default()
         };
-        let build = move |_: &mut Window, cx: &mut App| {
-            let pilot = PilotServerBuilder::new(&args.socket)
-                .install_prompt_builder(true)
-                .start(SimpleHost, cx)
-                .expect("bind Pilot socket");
-            eprintln!("Pilot socket: {}", args.socket.display());
-            cx.new(|cx| DemoApp::new(pilot, cx))
-        };
-        #[cfg(feature = "kit")]
-        gpui_kit::open_window(options, cx, build).detach_and_log_err(cx);
-        #[cfg(not(feature = "kit"))]
-        cx.open_window(options, build).detach_and_log_err(cx);
+        let socket = args.socket;
+        match args.scenario {
+            Scenario::Smoke => open_root(options, cx, move |_, cx| {
+                let pilot = start_pilot(&socket, cx);
+                cx.new(|cx| DemoApp::new(pilot, cx))
+            }),
+            Scenario::Race => open_root(options, cx, move |_, cx| {
+                let pilot = start_pilot(&socket, cx);
+                cx.new(|_| RaceApp::new(pilot))
+            }),
+        }
         if !args.background {
             cx.activate(true);
         }
