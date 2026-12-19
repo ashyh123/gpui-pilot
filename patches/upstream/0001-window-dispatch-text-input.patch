@@ -1,0 +1,25 @@
+diff --git a/src/window.rs b/src/window.rs
+index 1e993e6..a498e34 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -6585,6 +6585,20 @@ impl Window {
+         false
+     }
+ 
++    /// Commit UTF-8 text through the active [`InputHandler`], matching the path
++    /// used for IME and platform text-input commits.
++    ///
++    /// Returns `true` if an input handler was installed and received the text,
++    /// or `false` if no input handler is currently active.
++    pub fn dispatch_text_input(&mut self, text: &str, cx: &mut App) -> bool {
++        let Some(mut input_handler) = self.platform_window.take_input_handler() else {
++            return false;
++        };
++        input_handler.dispatch_input(text, self, cx);
++        self.platform_window.set_input_handler(input_handler);
++        true
++    }
++
+     /// Return a key binding string for an action, to display in the UI. Uses the highest precedence
+     /// binding for the action (last binding added to the keymap).
+     pub fn keystroke_text_for(&self, action: &dyn Action, cx: &App) -> String {
