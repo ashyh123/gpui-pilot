@@ -78,6 +78,7 @@ pub struct Session {
     outcome: Outcome,
     selected_window: Option<u64>,
     selection_required: bool,
+    batch_mode: bool,
 }
 
 impl Session {
@@ -106,7 +107,12 @@ impl Session {
             outcome: Outcome::NotSent,
             selected_window: None,
             selection_required: false,
+            batch_mode: false,
         })
+    }
+
+    pub fn set_batch_mode(&mut self, batch: bool) {
+        self.batch_mode = batch;
     }
 
     fn with_window(&self, mut params: Value) -> Value {
@@ -922,7 +928,7 @@ impl Session {
             if s.get("ok").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            if is_refused_stale(s) {
+            if !self.batch_mode && is_refused_stale(s) {
                 refused += 1;
                 last_refused_idx = Some(idx);
             } else {

@@ -1276,3 +1276,72 @@ fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
         "unexpected summary:\n{report_failed}"
     );
 }
+
+#[test]
+fn cli_batch_stale_ref_reports_failed() {
+    let dir = TempDir::new("gp-batch-stale-report");
+    let sock = dir.path().join("pilot.sock");
+    let out_dir = dir.path().join("out");
+    let (_server, state) = spawn_mock_host(sock.clone());
+    state.lock().unwrap().enforce_guard = true;
+
+    let mut child = Command::new(BIN)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--out",
+            out_dir.to_str().unwrap(),
+            "--batch",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gpui-pilot --batch");
+    let mut stdin = child.stdin.take().expect("batch stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("batch stdout"));
+
+    let mut send = |cmd: Value| -> Value {
+        let line = serde_json::to_string(&cmd).expect("serialize batch command");
+        writeln!(stdin, "{line}").expect("write batch stdin");
+        stdin.flush().expect("flush batch stdin");
+        let mut reply = String::new();
+        let n = stdout.read_line(&mut reply).expect("read batch stdout");
+        assert!(n > 0, "batch exited unexpectedly before replying to {cmd}");
+        serde_json::from_str(&reply).unwrap_or_else(|e| panic!("invalid JSON reply {reply:?}: {e}"))
+    };
+
+    let snap = send(json!({ "op": "snapshot" }));
+    assert_eq!(snap["ok"], true);
+    let stale_ref = ref_for_id(&snap, "name-input");
+    state.lock().unwrap().value = "changed".to_owned();
+
+    let rejected = send(json!({ "op": "click", "target": stale_ref }));
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["code"], "stale_ref");
+    assert_eq!(rejected["outcome"], "rejected");
+    drop(stdin);
+
+    let output = child.wait_with_output().expect("wait gpui-pilot --batch");
+    assert!(
+        !output.status.success(),
+        "expected --batch to exit non-zero on stale_ref"
+    );
+
+    let report = fs::read_to_string(out_dir.join("report.md")).expect("read batch report.md");
+    assert!(
+        report.contains("Result: FAILED (stale_ref: Window, focus or control changed"),
+        "expected Result: FAILED with stale_ref reason in report.md, got:\n{report}"
+    );
+    assert!(
+        report.contains("failed requests 1."),
+        "expected failed requests 1. in report.md, got:\n{report}"
+    );
+
+    let steps: Value =
+        serde_json::from_str(&fs::read_to_string(out_dir.join("steps.json")).unwrap()).unwrap();
+    let step2 = &steps.as_array().unwrap()[1];
+    assert_eq!(step2["ok"], false);
+    assert_eq!(step2["code"], "stale_ref");
+    assert_eq!(step2["outcome"], "rejected");
+}

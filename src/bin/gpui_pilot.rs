@@ -781,6 +781,7 @@ fn run_mcp(mut lazy: LazySession) -> ExitCode {
 }
 
 fn run_shell(mut session: Session, batch: bool) -> ExitCode {
+    session.set_batch_mode(batch);
     let mut verified = false;
     let mut failed = false;
     let stdin = io::stdin();
