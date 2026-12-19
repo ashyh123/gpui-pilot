@@ -3,6 +3,7 @@
 *.swp
 *.tmp
 /examples/demo-app/target/
+/examples/component-check/target/
 __pycache__/
 *.pyc
 

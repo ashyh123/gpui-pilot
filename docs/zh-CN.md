@@ -1,51 +1,100 @@
 # GPUI Pilot 中文入门
 
-[开源计划书](roadmap.zh-CN.md) · [IDE / MCP 接入](ide-mcp.md) · [Agent Skill](../skills/gpui-pilot/SKILL.md) · [接入指南](embedding.md) · [贡献指南](../CONTRIBUTING.md)
+[English](../README.md) · [开源计划书](roadmap.zh-CN.md) · [IDE / MCP 接入](ide-mcp.md) · [Agent Skill](../skills/gpui-pilot/SKILL.md) · [接入指南](embedding.md) · [参考文档](reference.md) · [贡献指南](../CONTRIBUTING.md)
 
-Pilot 让开发者和外部 AI 查看、操作、验证原生 GPUI 界面。它从应用的开发构建读取控件和焦点，通过 GPUI 分发输入，把操作前后的变化写进本地交互时间线。可以完全离线使用已构建的工具，无需配置模型。
+**你的 Agent 看到了“Archive”，界面却移动了。GPUI Pilot 拒绝误点“Delete all”。**
 
-## 先跑一次
+离线验证 Agent 在原生 GPUI 应用里的点击是否真正带来了预期变化——安全、可追溯。
 
-在已解锁的 Mac 上准备好命令行开发工具、Git、Python 3、curl 和 Rust 1.100.0 或更新版本。使用 rustup 时，可以单独安装测试过的工具链。
+![第一幕：裸坐标点击误触 Delete all；第二幕：GPUI Pilot 拒绝过期 ref、重新观测并验证 Archived: 3](race-demo.gif)
+
+在 macOS 上运行 `./scripts/demo-race.sh`，即可现场查看第一幕（裸坐标点击误触 Delete all）与第二幕（GPUI Pilot 拒绝过期 ref、重新观测并验证 `Archived: 3`）的对比。
+
+## 为什么与众不同
+
+- **守卫令牌（Guard token）** — 操作绑定到观测时的那一帧；标识、布局、焦点或状态只要变化就直接拒绝（`stale_ref`）。
+- **内联 `expect`** — 写入只执行一次，结果不明确时绝不重放（`outcome: unknown`）；动作完成后立刻验证预期状态变化。
+- **因果时间线** — 独立的 `--follow` 连接区分 `platform` / `pilot` / `gpui`，记录被拒绝的操作（`REJECTED (stale_ref)`），显式标注缺口（`dropped_before` / `data.truncated`），并导出离线 `timeline.html`。
+
+可搭配任意 CLI、Rust 测试代码或 MCP 客户端使用，完全离线运行，无需内置模型、API Key 或托管账号。
+
+## 快速开始
+
+在已解锁的 Mac 上准备好命令行开发工具、Git、Python 3、curl 和 Rust 1.100.0 或更新版本（可使用 `rustup toolchain install 1.100.0 --profile minimal` 单独安装）：
 
 ```sh
-rustup toolchain install 1.100.0 --profile minimal
 git clone https://github.com/ashyh123/gpui-pilot.git
 cd gpui-pilot
-./scripts/demo.sh
+./scripts/demo-race.sh
 ```
 
-第一次构建会下载 Rust 依赖，校验 GPUI 0.3.0 源码压缩包，并在 `target/` 下准备独立补丁副本。示例会在后台验证连接、控件树、计数器、文本输入、悬停和确认弹窗、跨窗口操作、截图与时间线。成功后打开终端打印的 `timeline.html`。
+第一次运行会下载 Rust 依赖，校验 GPUI 0.3.0 源码压缩包，并在 `target/` 下应用[小补丁](../patches/gpui-0.3.0.patch)，不会修改 Cargo 缓存或其他仓库。
+
+| 命令 | 说明 |
+| --- | --- |
+| `./scripts/demo-race.sh` | 第一幕（裸坐标点击误触 **Delete all** → `Tasks: 0`）对比第二幕（Pilot 拒绝过期 ref、重新观测并验证 `Archived: 3`）。支持 `--act1-only`、`--act2-only`。 |
+| `./scripts/demo.sh` | 在后台窗口运行 8 项检查并导出离线 `timeline.html`。 |
+| `./scripts/demo.sh --watch` | 自己操作可见窗口，实时观察终端 JSONL 事件。按 Ctrl-C 退出。 |
+| `./scripts/demo.sh --kit` | 使用 GPUI Kit 1.0 按钮和应用根视图运行同样的 8 项检查。 |
+| `./scripts/demo.sh --kit --watch` | 操作 GPUI Kit 1.0 示例并同步录制。 |
+
+打开终端打印的 `timeline.html`，即可按来源筛选事件、展开状态差异并查看截图。
 
 ![真实 GPUI Kit 示例中的控件状态变化](timeline.png)
 
-## 自己操作，看看 Pilot 读到了什么
-
-```sh
-./scripts/demo.sh --kit --watch
-```
-
-点击 Increment，输入一项待办，再悬停任务并尝试删除。观察终端的 JSONL，按 Ctrl-C 结束。加上 `--kit` 会使用 GPUI Kit 1.0.0 的实际按钮和应用根视图。省略它即可切回原生 GPUI。录制期间刷新 HTML 可以查看新增记录。
-
-想让另一个客户端同时操作这个窗口，可以在仓库根目录打开第二个终端，复制并执行第一个终端打印的 `export GPUI_PILOT_SOCKET=…` 命令，再运行下面两行。回到第一个终端就能看到点击和界面变化。
-
-```sh
-./target/debug/gpui-pilot snapshot
-./target/debug/gpui-pilot click --role Button --name Increment
-```
+在这段 GPUI Kit 运行记录中，事件 2 点击了 **Increment**，事件 3 报告了计数和减号按钮的变化。时间线负责记录顺序，断言负责校验结果。
 
 | 来源 | 含义 |
 | --- | --- |
 | `platform` | GPUI 收到的平台输入，包括系统合成事件 |
-| `pilot` | 经校验的自动化操作 |
+| `pilot` | 经校验的自动化操作（含被拒绝的 `REJECTED (stale_ref)` 记录） |
 | `gpui` | 首帧、控件变化、焦点变化或窗口关闭 |
 
-`after_input` 给出最近一次输入的序号。网络响应和动画也会引起变化，请用 `expect` 验证目标。出现 `dropped_before` 或 `data.truncated` 时，重新取快照，不要重复发送动作。
+## CLI 与零配置自动发现
 
-## 接入自己的应用
+只需安装独立 CLI（无需 Zed 源码或编译 GPUI）：
 
-在本仓库运行 `cargo install --path . --locked` 即可安装 CLI。它不需要编译 GPUI。应用端需要显式开启 `gpui` 功能，并用 `scripts/prepare-gpui.py` 输出的 Cargo 配置构建。详见[接入步骤和可运行断言](embedding.md)及 [Rust、CLI 和 MCP 参考](reference.md)。
+```sh
+cargo install --path . --locked
+gpui-pilot --version
+```
 
-当前原生宿主支持 macOS 的 GPUI 0.3.0 和 GPUI Kit 1.0.0 标准后端。仅在开发构建和测试数据中启用。默认宿主可以操作应用内多个窗口。时间线省略普通输入正文，但标识、快捷键、自定义状态、独立截图和步骤日志仍可能包含敏感信息。分享前请检查文件。
+应用端需显式开启可选的 `gpui` 功能（详见[接入指南](embedding.md)），并在**调试构建**中设置 `GPUI_PILOT=1` 启动零配置本地自动发现：
 
-欢迎用[贡献指南](../CONTRIBUTING.md)中的步骤提交一个能复现问题的最小示例。项目采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。
+```sh
+GPUI_PILOT=1 cargo run --features pilot --config "$PILOT_CONFIG"
+```
+
+当只有一个实例在运行时，CLI 与 MCP 客户端会自动连接，无需复制 socket 路径：
+
+```sh
+gpui-pilot ps
+gpui-pilot doctor
+gpui-pilot snapshot
+gpui-pilot click --role Button --name Increment
+gpui-pilot wait-for --id count-label --name 'Count: 1'
+gpui-pilot --mcp
+```
+
+同时运行多个应用时，可用 `--app <name>` 或 `--pid <pid>` 指定目标（详见 [IDE / MCP 接入](ide-mcp.md)）。`GPUI_PILOT_SOCKET` 仅作为可选的显式覆盖保留。
+
+## 兼容性
+
+- **GPUI 0.3.0** — crates.io 发布版本，在 `target/` 内应用补丁。
+- **GPUI Kit 1.0** — 标准 GPUI 后端（可通过 `./scripts/demo.sh --kit` 验证）。
+- **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证；相关说明与已知注意事项见 [`docs/release-issues.md`](release-issues.md)。
+
+CLI 通过 Unix socket 工作，目前无 Windows 原生宿主或通用桌面截屏。控件需要稳定的 ID 和无障碍元数据才能被可靠识别；自绘区域和系统原生菜单可能需要单独检查。
+
+## 当前状态
+
+- **仅支持 macOS** 原生宿主。
+- **仅限开发构建** — `PilotServer::start_from_env` 在 release 构建下为空操作。
+- **需要一处小规模 GPUI 补丁** — 共 6 个文件、7 组钩子，详见 [`docs/patch-inventory.md`](patch-inventory.md)。
+- **上游 PR 推进中** — 首个最小辅助方法（`Window::dispatch_text_input`）已提交为 [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841)（详情见 [`patches/upstream/README.md`](../patches/upstream/README.md)）。
+
+## 隐私与许可证
+
+仅在开发构建和测试数据中启用 Pilot 服务。任何有权访问 socket 的同用户进程都可以控制该应用。时间线会省略普通输入文本和可打印按键，但 ID、快捷键、自定义状态、截图和操作日志仍可能包含敏感信息，分享前请先检查产物。
+
+欢迎按[贡献指南](../CONTRIBUTING.md)提交可复现的最小示例。项目采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。补丁后的 [上游 GPUI](https://github.com/zed-industries/gpui) 副本保留其 Apache 2.0 许可证。
