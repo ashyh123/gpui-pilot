@@ -680,7 +680,8 @@ fn push_unique(vec: &mut Vec<String>, item: String) {
 }
 
 fn format_within_example(container_id: &str, target: &Value) -> String {
-    let cid = serde_json::to_string(container_id).unwrap_or_else(|_| format!(r#""{container_id}""#));
+    let cid =
+        serde_json::to_string(container_id).unwrap_or_else(|_| format!(r#""{container_id}""#));
     let mut parts = vec![format!(r#""within":{{"id":{cid}}}"#)];
     if let Some(obj) = target.as_object() {
         for (k, v) in obj {
@@ -820,9 +821,7 @@ pub fn format_target_error(nodes: &[Value], found: &[Value], target: &Value) -> 
                 }
             }
         } else {
-            if let (Some(want), Some(actual)) =
-                (want_id.as_deref(), nonempty_str(node, "id"))
-            {
+            if let (Some(want), Some(actual)) = (want_id.as_deref(), nonempty_str(node, "id")) {
                 let actual_lower = actual.to_ascii_lowercase();
                 if actual_lower == want {
                     score += 100;
@@ -881,8 +880,7 @@ pub fn format_target_error(nodes: &[Value], found: &[Value], target: &Value) -> 
         if node.get("hit").and_then(Value::as_bool) == Some(false) && want_hit != Some(false) {
             reasons.push("hit=false");
         }
-        if want_focused == Some(true)
-            && node.get("focused").and_then(Value::as_bool) != Some(true)
+        if want_focused == Some(true) && node.get("focused").and_then(Value::as_bool) != Some(true)
         {
             reasons.push("focused=false");
         }

@@ -895,7 +895,11 @@ fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
 
     // JSON mode must report diagnostics_checked: false, observation_error, and a warning
     let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
-    assert!(json_out.status.success(), "stderr: {}", stderr_str(&json_out));
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        stderr_str(&json_out)
+    );
     let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["window_count"], 1);
@@ -909,17 +913,19 @@ fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
     );
     let warnings = parsed["warnings"].as_array().expect("warnings array");
     assert!(
-        warnings
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|w| w.contains("control diagnostics skipped (observe failed:")
-                && w.contains("observe rejected by host")),
+        warnings.iter().filter_map(Value::as_str).any(|w| w
+            .contains("control diagnostics skipped (observe failed:")
+            && w.contains("observe rejected by host")),
         "expected observe failure warning in JSON, got: {parsed}"
     );
 
     // Text mode must print an explicit warning line instead of pretending to pass
     let text_out = run_cli(&["doctor", "--socket", sock_s]);
-    assert!(text_out.status.success(), "stderr: {}", stderr_str(&text_out));
+    assert!(
+        text_out.status.success(),
+        "stderr: {}",
+        stderr_str(&text_out)
+    );
     let text = stdout_str(&text_out);
     assert!(
         text.contains("warning: control diagnostics skipped (observe failed:")
@@ -948,7 +954,9 @@ fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) 
         } else {
             format!("{}\n", lines.join("\n"))
         };
-        stdin.write_all(payload.as_bytes()).expect("write batch stdin");
+        stdin
+            .write_all(payload.as_bytes())
+            .expect("write batch stdin");
     }
     child.wait_with_output().expect("wait gpui-pilot --batch")
 }
@@ -1025,7 +1033,8 @@ fn cli_batch_reports_pass_and_failure_reasons_consistently() {
     let steps_missing: Value =
         serde_json::from_str(&fs::read_to_string(out_missing.join("steps.json")).unwrap()).unwrap();
     assert!(
-        report_missing.contains("Result: FAILED (Batch requires an assertion after the last input)"),
+        report_missing
+            .contains("Result: FAILED (Batch requires an assertion after the last input)"),
         "expected missing assertion Result: FAILED in report.md, got:\n{report_missing}"
     );
     assert!(

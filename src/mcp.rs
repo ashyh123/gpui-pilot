@@ -323,7 +323,11 @@ fn append_compact_subtree(
     let Some(node) = by_ref.get(id) else {
         return;
     };
-    lines.push(format!("{}{}", "  ".repeat(depth), format_compact_node(node)));
+    lines.push(format!(
+        "{}{}",
+        "  ".repeat(depth),
+        format_compact_node(node)
+    ));
     if let Some(children) = node.get("children").and_then(Value::as_array) {
         for child in children {
             if let Some(child_id) = child.as_str() {
@@ -505,10 +509,9 @@ where
 
             let mut image_block = None;
             if op == "screenshot" && !is_error {
-                if let (Some(dir), Some(filename)) = (
-                    out_dir,
-                    out.get("screenshot").and_then(Value::as_str),
-                ) {
+                if let (Some(dir), Some(filename)) =
+                    (out_dir, out.get("screenshot").and_then(Value::as_str))
+                {
                     if !filename.is_empty()
                         && Path::new(filename)
                             .components()

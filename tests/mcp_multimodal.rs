@@ -52,31 +52,293 @@ fn with_field(mut node: Value, field: &str, value: Value) -> Value {
 
 fn realistic_25_node_frame() -> Value {
     let nodes = vec![
-        mk_node("1", "window", "Window", "Preferences", [0.0, 0.0, 1024.0, 720.0], false, &["2", "3", "4", "24"]),
-        mk_node("2", "toolbar", "Toolbar", "Top Toolbar", [0.0, 0.0, 1024.0, 44.0], false, &["5", "6", "7"]),
-        mk_node("3", "sidebar", "Group", "Navigation", [0.0, 44.0, 220.0, 636.0], false, &["8", "9", "10", "11", "12"]),
-        mk_node("4", "content", "Group", "Account Form", [220.0, 44.0, 804.0, 636.0], false, &["13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23"]),
-        with_field(with_field(mk_node("5", "search", "SearchInput", "Search settings", [16.0, 8.0, 260.0, 28.0], true, &[]), "value", json!("proxy")), "focused", json!(true)),
-        mk_node("6", "refresh", "Button", "Refresh", [860.0, 8.0, 72.0, 28.0], true, &[]),
-        mk_node("7", "help", "Button", "Help", [940.0, 8.0, 68.0, 28.0], true, &[]),
-        with_field(mk_node("8", "item", "Tab", "General", [12.0, 56.0, 196.0, 32.0], true, &[]), "selected", json!(true)),
-        with_field(mk_node("9", "item", "Tab", "Appearance", [12.0, 92.0, 196.0, 32.0], true, &[]), "selected", json!(false)),
-        with_field(mk_node("10", "item", "Tab", "Shortcuts", [12.0, 128.0, 196.0, 32.0], true, &[]), "selected", json!(false)),
-        with_field(mk_node("11", "advanced", "TreeItem", "Advanced", [12.0, 172.0, 196.0, 28.0], true, &[]), "expanded", json!(true)),
-        with_field(mk_node("12", "experimental", "TreeItem", "Experimental", [12.0, 204.0, 196.0, 28.0], true, &[]), "expanded", json!(false)),
-        mk_node("13", "username-label", "Label", "Username", [244.0, 68.0, 140.0, 24.0], false, &[]),
-        with_field(mk_node("14", "username", "TextInput", "Username", [392.0, 64.0, 320.0, 32.0], true, &[]), "value", json!("alice")),
-        with_field(mk_node("15", "email", "TextInput", "Backup Email", [392.0, 108.0, 320.0, 32.0], true, &[]), "value", json!("")),
-        with_field(mk_node("16", "bio", "MultilineTextInput", "Bio", [392.0, 152.0, 420.0, 96.0], true, &[]), "value", json!("line 1\nline 2")),
-        with_field(mk_node("17", "dark-mode", "Switch", "Dark Mode", [392.0, 268.0, 56.0, 28.0], true, &[]), "toggled", json!("True")),
-        with_field(mk_node("18", "telemetry", "CheckBox", "Share Diagnostics", [392.0, 308.0, 220.0, 24.0], true, &[]), "toggled", json!("False")),
-        with_field(mk_node("19", "notifications", "CheckBox", "Notifications", [392.0, 344.0, 220.0, 24.0], true, &[]), "toggled", json!("Indeterminate")),
-        with_field(mk_node("20", "save-occluded", "Button", "Save Changes", [392.0, 400.0, 140.0, 34.0], true, &[]), "hit", json!(false)),
-        with_field(mk_node("21", "delete", "Button", "Delete Profile", [548.0, 400.0, 140.0, 34.0], false, &[]), "disabled", json!(true)),
-        mk_node("22", "cancel", "Button", "Cancel", [704.0, 400.0, 108.0, 34.0], true, &[]),
-        mk_node("23", "hint", "Label", "Changes apply immediately", [392.0, 448.0, 320.0, 20.0], false, &[]),
-        mk_node("24", "statusbar", "Group", "Status Bar", [0.0, 680.0, 1024.0, 40.0], false, &["25"]),
-        mk_node("25", "status-text", "Label", "Connected", [16.0, 690.0, 240.0, 20.0], false, &[]),
+        mk_node(
+            "1",
+            "window",
+            "Window",
+            "Preferences",
+            [0.0, 0.0, 1024.0, 720.0],
+            false,
+            &["2", "3", "4", "24"],
+        ),
+        mk_node(
+            "2",
+            "toolbar",
+            "Toolbar",
+            "Top Toolbar",
+            [0.0, 0.0, 1024.0, 44.0],
+            false,
+            &["5", "6", "7"],
+        ),
+        mk_node(
+            "3",
+            "sidebar",
+            "Group",
+            "Navigation",
+            [0.0, 44.0, 220.0, 636.0],
+            false,
+            &["8", "9", "10", "11", "12"],
+        ),
+        mk_node(
+            "4",
+            "content",
+            "Group",
+            "Account Form",
+            [220.0, 44.0, 804.0, 636.0],
+            false,
+            &[
+                "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23",
+            ],
+        ),
+        with_field(
+            with_field(
+                mk_node(
+                    "5",
+                    "search",
+                    "SearchInput",
+                    "Search settings",
+                    [16.0, 8.0, 260.0, 28.0],
+                    true,
+                    &[],
+                ),
+                "value",
+                json!("proxy"),
+            ),
+            "focused",
+            json!(true),
+        ),
+        mk_node(
+            "6",
+            "refresh",
+            "Button",
+            "Refresh",
+            [860.0, 8.0, 72.0, 28.0],
+            true,
+            &[],
+        ),
+        mk_node(
+            "7",
+            "help",
+            "Button",
+            "Help",
+            [940.0, 8.0, 68.0, 28.0],
+            true,
+            &[],
+        ),
+        with_field(
+            mk_node(
+                "8",
+                "item",
+                "Tab",
+                "General",
+                [12.0, 56.0, 196.0, 32.0],
+                true,
+                &[],
+            ),
+            "selected",
+            json!(true),
+        ),
+        with_field(
+            mk_node(
+                "9",
+                "item",
+                "Tab",
+                "Appearance",
+                [12.0, 92.0, 196.0, 32.0],
+                true,
+                &[],
+            ),
+            "selected",
+            json!(false),
+        ),
+        with_field(
+            mk_node(
+                "10",
+                "item",
+                "Tab",
+                "Shortcuts",
+                [12.0, 128.0, 196.0, 32.0],
+                true,
+                &[],
+            ),
+            "selected",
+            json!(false),
+        ),
+        with_field(
+            mk_node(
+                "11",
+                "advanced",
+                "TreeItem",
+                "Advanced",
+                [12.0, 172.0, 196.0, 28.0],
+                true,
+                &[],
+            ),
+            "expanded",
+            json!(true),
+        ),
+        with_field(
+            mk_node(
+                "12",
+                "experimental",
+                "TreeItem",
+                "Experimental",
+                [12.0, 204.0, 196.0, 28.0],
+                true,
+                &[],
+            ),
+            "expanded",
+            json!(false),
+        ),
+        mk_node(
+            "13",
+            "username-label",
+            "Label",
+            "Username",
+            [244.0, 68.0, 140.0, 24.0],
+            false,
+            &[],
+        ),
+        with_field(
+            mk_node(
+                "14",
+                "username",
+                "TextInput",
+                "Username",
+                [392.0, 64.0, 320.0, 32.0],
+                true,
+                &[],
+            ),
+            "value",
+            json!("alice"),
+        ),
+        with_field(
+            mk_node(
+                "15",
+                "email",
+                "TextInput",
+                "Backup Email",
+                [392.0, 108.0, 320.0, 32.0],
+                true,
+                &[],
+            ),
+            "value",
+            json!(""),
+        ),
+        with_field(
+            mk_node(
+                "16",
+                "bio",
+                "MultilineTextInput",
+                "Bio",
+                [392.0, 152.0, 420.0, 96.0],
+                true,
+                &[],
+            ),
+            "value",
+            json!("line 1\nline 2"),
+        ),
+        with_field(
+            mk_node(
+                "17",
+                "dark-mode",
+                "Switch",
+                "Dark Mode",
+                [392.0, 268.0, 56.0, 28.0],
+                true,
+                &[],
+            ),
+            "toggled",
+            json!("True"),
+        ),
+        with_field(
+            mk_node(
+                "18",
+                "telemetry",
+                "CheckBox",
+                "Share Diagnostics",
+                [392.0, 308.0, 220.0, 24.0],
+                true,
+                &[],
+            ),
+            "toggled",
+            json!("False"),
+        ),
+        with_field(
+            mk_node(
+                "19",
+                "notifications",
+                "CheckBox",
+                "Notifications",
+                [392.0, 344.0, 220.0, 24.0],
+                true,
+                &[],
+            ),
+            "toggled",
+            json!("Indeterminate"),
+        ),
+        with_field(
+            mk_node(
+                "20",
+                "save-occluded",
+                "Button",
+                "Save Changes",
+                [392.0, 400.0, 140.0, 34.0],
+                true,
+                &[],
+            ),
+            "hit",
+            json!(false),
+        ),
+        with_field(
+            mk_node(
+                "21",
+                "delete",
+                "Button",
+                "Delete Profile",
+                [548.0, 400.0, 140.0, 34.0],
+                false,
+                &[],
+            ),
+            "disabled",
+            json!(true),
+        ),
+        mk_node(
+            "22",
+            "cancel",
+            "Button",
+            "Cancel",
+            [704.0, 400.0, 108.0, 34.0],
+            true,
+            &[],
+        ),
+        mk_node(
+            "23",
+            "hint",
+            "Label",
+            "Changes apply immediately",
+            [392.0, 448.0, 320.0, 20.0],
+            false,
+            &[],
+        ),
+        mk_node(
+            "24",
+            "statusbar",
+            "Group",
+            "Status Bar",
+            [0.0, 680.0, 1024.0, 40.0],
+            false,
+            &["25"],
+        ),
+        mk_node(
+            "25",
+            "status-text",
+            "Label",
+            "Connected",
+            [16.0, 690.0, 240.0, 20.0],
+            false,
+            &[],
+        ),
     ];
     assert_eq!(nodes.len(), 25);
     json!({
@@ -250,7 +512,10 @@ fn ui_snapshot_compact_preserves_all_state_and_shrinks_size() {
         26,
         "expected 1 header + 25 node lines, got:\n{compact_text}"
     );
-    assert!(compact_text.contains("  ["), "expected indented child lines");
+    assert!(
+        compact_text.contains("  ["),
+        "expected indented child lines"
+    );
     assert_eq!(
         compact_text.matches("Tab#item").count(),
         3,
@@ -265,7 +530,11 @@ fn ui_snapshot_compact_preserves_all_state_and_shrinks_size() {
             compact_text.contains(&label),
             "missing {label} in compact output:\n{compact_text}"
         );
-        if let Some(name) = node.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(name) = node
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             let quoted = format!("{name:?}");
             assert!(
                 compact_text.contains(&quoted),
@@ -337,7 +606,13 @@ fn ui_snapshot_compact_preserves_all_state_and_shrinks_size() {
 
 #[test]
 fn ui_snapshot_rejects_invalid_format() {
-    for bad in [json!("xml"), json!(""), json!(123), json!(null), json!(true)] {
+    for bad in [
+        json!("xml"),
+        json!(""),
+        json!(123),
+        json!(null),
+        json!(true),
+    ] {
         let resp = handle_message_with(
             json!({
                 "jsonrpc": "2.0",
