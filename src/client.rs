@@ -910,49 +910,68 @@ impl Session {
             .iter()
             .filter(|s| matches!(s["outcome"].as_str(), Some("dispatched" | "verified")))
             .count();
-        let checks: Vec<&Value> = self
-            .trace
-            .iter()
-            .filter(|s| {
-                s["op"] == "expect" || s["op"] == "wait_for" || s["args"].get("expect").is_some()
-            })
-            .collect();
+        let checks: Vec<&Value> = self.trace.iter().filter(|s| is_check(s)).collect();
         let checks_ok = checks
             .iter()
             .filter(|s| s.get("ok").and_then(Value::as_bool) == Some(true))
             .count();
-        let failed_entries: Vec<&Value> = self
-            .trace
-            .iter()
-            .filter(|s| s.get("ok").and_then(Value::as_bool) != Some(true))
-            .collect();
-        let failed = failed_entries.len();
+        let mut refused = 0usize;
+        let mut last_refused_idx = None;
+        let mut non_refused_entries: Vec<&Value> = Vec::new();
+        for (idx, s) in self.trace.iter().enumerate() {
+            if s.get("ok").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if is_refused_stale(s) {
+                refused += 1;
+                last_refused_idx = Some(idx);
+            } else {
+                non_refused_entries.push(s);
+            }
+        }
+        let non_refused_failed = non_refused_entries.len();
         let has_batch_failure = self.trace.iter().any(|s| {
             s.get("op").and_then(Value::as_str) == Some("batch")
                 && s.get("ok").and_then(Value::as_bool) != Some(true)
         });
+        let verified_after_refusal = last_refused_idx.is_some_and(|last| {
+            self.trace[last + 1..]
+                .iter()
+                .any(|s| is_check(s) && s.get("ok").and_then(Value::as_bool) == Some(true))
+        });
 
         let mut lines = vec!["# GPUI Pilot UI Review".to_owned(), String::new()];
-        if has_batch_failure || failed > 0 {
-            let summary = failed_entries
+        if has_batch_failure || non_refused_failed > 0 {
+            let summary = non_refused_entries
                 .iter()
                 .filter_map(|s| s.get("error").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("; ");
             let reason = if summary.is_empty() {
-                format!("{failed} failed request(s)")
+                format!("{non_refused_failed} failed request(s)")
             } else {
                 summary
             };
             lines.push(format!("Result: FAILED ({reason})"));
             lines.push(String::new());
-        } else if checks_ok > 0 && failed == 0 {
+        } else if refused > 0 {
+            if verified_after_refusal {
+                lines.push(format!(
+                    "Result: PASSED ({refused} stale action(s) refused and recovered)"
+                ));
+            } else {
+                lines.push(
+                    "Result: INCOMPLETE (stale action refused; no verified retry)".to_owned(),
+                );
+            }
+            lines.push(String::new());
+        } else if checks_ok > 0 {
             lines.push("Result: PASSED".to_owned());
             lines.push(String::new());
         }
         lines.extend([
             format!(
-                "Dispatched {actions_ok} actions, assertions passed {checks_ok}/{}, failed requests {failed}.",
+                "Dispatched {actions_ok} actions, refused {refused} stale action(s), assertions passed {checks_ok}/{}, failed requests {non_refused_failed}.",
                 checks.len()
             ),
             String::new(),
@@ -1128,6 +1147,18 @@ impl LazySession {
     pub fn out_dir(&self) -> &std::path::Path {
         &self.out_dir
     }
+}
+
+fn is_check(s: &Value) -> bool {
+    s["op"] == "expect" || s["op"] == "wait_for" || s["args"].get("expect").is_some()
+}
+
+fn is_refused_stale(s: &Value) -> bool {
+    s.get("ok").and_then(Value::as_bool) != Some(true)
+        && s.get("op").and_then(Value::as_str) != Some("batch")
+        && s.get("outcome").and_then(Value::as_str) != Some("dispatched")
+        && (s.get("code").and_then(Value::as_str) == Some("stale_ref")
+            || s.get("outcome").and_then(Value::as_str) == Some("rejected"))
 }
 
 fn window_in_listing(listing: &Value, id: u64) -> bool {

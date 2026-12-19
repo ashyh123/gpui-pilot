@@ -7,7 +7,7 @@ use gpui_pilot::protocol::PilotError;
 use gpui_pilot::server::{ServerConfig, UnixRpcServer};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -19,6 +19,7 @@ struct MockHostState {
     frame: u64,
     value: String,
     ops: Vec<Value>,
+    enforce_guard: bool,
 }
 
 fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostState>>) {
@@ -26,6 +27,7 @@ fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostSt
         frame: 1,
         value: "initial".to_owned(),
         ops: Vec::new(),
+        enforce_guard: false,
     }));
     let state_bg = Arc::clone(&state);
     let server = UnixRpcServer::bind(ServerConfig::new(socket_path), move |params, respond| {
@@ -109,6 +111,20 @@ fn spawn_mock_host(socket_path: PathBuf) -> (UnixRpcServer, Arc<Mutex<MockHostSt
                 respond(Ok(res));
             }
             "click" | "hover" | "drag" | "scroll" | "type" | "press" | "resize" => {
+                if st.enforce_guard {
+                    if let Some(guard) = params.get("guard") {
+                        let expected_token = format!("t-inp-{}", st.value);
+                        if guard.get("id").and_then(Value::as_str) == Some("name-input")
+                            && guard.get("token").and_then(Value::as_str)
+                                != Some(expected_token.as_str())
+                        {
+                            respond(Err(PilotError::stale_ref(
+                                "Window, focus or control changed. Observe again.",
+                            )));
+                            return;
+                        }
+                    }
+                }
                 st.ops.push(params.clone());
                 let ack_frame = st.frame;
                 if op == "type" {
@@ -1082,4 +1098,181 @@ fn cli_batch_reports_pass_and_failure_reasons_consistently() {
     assert!(parse_err_entry["error"]
         .as_str()
         .is_some_and(|e| !e.is_empty()));
+}
+
+struct ShellClient {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: BufReader<std::process::ChildStdout>,
+}
+
+impl ShellClient {
+    fn spawn(sock: &std::path::Path, out_dir: &std::path::Path) -> Self {
+        let mut child = Command::new(BIN)
+            .args([
+                "--socket",
+                sock.to_str().unwrap(),
+                "--out",
+                out_dir.to_str().unwrap(),
+                "shell",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn gpui-pilot shell");
+        let stdin = child.stdin.take().expect("shell stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("shell stdout"));
+        Self {
+            child,
+            stdin,
+            stdout,
+        }
+    }
+
+    fn send(&mut self, cmd: Value) -> Value {
+        let line = serde_json::to_string(&cmd).expect("serialize command");
+        writeln!(self.stdin, "{line}").expect("write shell stdin");
+        self.stdin.flush().expect("flush shell stdin");
+        let mut reply = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut reply)
+            .expect("read shell stdout");
+        assert!(n > 0, "shell exited unexpectedly before replying to {cmd}");
+        serde_json::from_str(&reply).unwrap_or_else(|e| panic!("invalid JSON reply {reply:?}: {e}"))
+    }
+
+    fn quit(mut self) {
+        let _ = writeln!(self.stdin, r#"{{"op":"quit"}}"#);
+        let _ = self.stdin.flush();
+        drop(self.stdin);
+        let out = self.child.wait_with_output().expect("wait shell");
+        assert!(
+            out.status.success(),
+            "shell failed: stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+fn ref_for_id(snap: &Value, id: &str) -> String {
+    snap["nodes"]
+        .as_array()
+        .expect("nodes array")
+        .iter()
+        .find(|n| n.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|n| n.get("ref").and_then(Value::as_str))
+        .unwrap_or_else(|| panic!("missing ref for id={id} in {snap}"))
+        .to_owned()
+}
+
+#[test]
+fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
+    let dir = TempDir::new("gp-shell-stale-report");
+    let sock = dir.path().join("pilot.sock");
+    let (_server, state) = spawn_mock_host(sock.clone());
+    state.lock().unwrap().enforce_guard = true;
+
+    // 1. Refuse (stale_ref) -> re-observe -> click with expect succeeds -> PASSED (recovered)
+    let out_recovered = dir.path().join("out-recovered");
+    let mut sh = ShellClient::spawn(&sock, &out_recovered);
+    let snap1 = sh.send(json!({ "op": "snapshot" }));
+    assert_eq!(snap1["ok"], true);
+    let stale_ref = ref_for_id(&snap1, "name-input");
+    state.lock().unwrap().value = "changed".to_owned();
+    let rejected = sh.send(json!({ "op": "click", "target": stale_ref }));
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["code"], "stale_ref");
+    assert_eq!(rejected["outcome"], "rejected");
+    let snap2 = sh.send(json!({ "op": "snapshot" }));
+    assert_eq!(snap2["ok"], true);
+    let recovered = sh.send(json!({
+        "op": "click",
+        "target": { "id": "save" },
+        "expect": { "state": { "value": "changed" } },
+    }));
+    assert_eq!(recovered["ok"], true, "recovered click failed: {recovered}");
+    sh.quit();
+
+    let report_recovered =
+        fs::read_to_string(out_recovered.join("report.md")).expect("read recovered report.md");
+    assert!(
+        report_recovered.contains("Result: PASSED (1 stale action(s) refused and recovered)"),
+        "unexpected report:\n{report_recovered}"
+    );
+    assert!(
+        report_recovered.contains(
+            "Dispatched 1 actions, refused 1 stale action(s), assertions passed 1/1, failed requests 0."
+        ),
+        "unexpected summary:\n{report_recovered}"
+    );
+    let steps_recovered: Value =
+        serde_json::from_str(&fs::read_to_string(out_recovered.join("steps.json")).unwrap())
+            .unwrap();
+    let step2 = &steps_recovered.as_array().unwrap()[1];
+    assert_eq!(step2["ok"], false);
+    assert_eq!(step2["code"], "stale_ref");
+    assert_eq!(step2["outcome"], "rejected");
+
+    // 2. Refuse then exit without verified retry -> INCOMPLETE
+    let out_incomplete = dir.path().join("out-incomplete");
+    state.lock().unwrap().value = "initial".to_owned();
+    let mut sh = ShellClient::spawn(&sock, &out_incomplete);
+    let snap = sh.send(json!({ "op": "snapshot" }));
+    let stale_ref = ref_for_id(&snap, "name-input");
+    state.lock().unwrap().value = "mutated".to_owned();
+    let rejected = sh.send(json!({ "op": "click", "target": stale_ref }));
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["code"], "stale_ref");
+    sh.quit();
+
+    let report_incomplete =
+        fs::read_to_string(out_incomplete.join("report.md")).expect("read incomplete report.md");
+    assert!(
+        report_incomplete.contains("Result: INCOMPLETE (stale action refused; no verified retry)"),
+        "unexpected report:\n{report_incomplete}"
+    );
+    assert!(
+        report_incomplete.contains(
+            "Dispatched 0 actions, refused 1 stale action(s), assertions passed 0/0, failed requests 0."
+        ),
+        "unexpected summary:\n{report_incomplete}"
+    );
+
+    // 3. Refuse then assertion fails -> FAILED (without counting the stale refusal as failed request)
+    let out_failed = dir.path().join("out-failed");
+    state.lock().unwrap().value = "initial".to_owned();
+    let mut sh = ShellClient::spawn(&sock, &out_failed);
+    let snap = sh.send(json!({ "op": "snapshot" }));
+    let stale_ref = ref_for_id(&snap, "name-input");
+    state.lock().unwrap().value = "mutated".to_owned();
+    let rejected = sh.send(json!({ "op": "click", "target": stale_ref }));
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["code"], "stale_ref");
+    let bad_expect = sh.send(json!({ "op": "expect", "state": { "value": "wrong" } }));
+    assert_eq!(bad_expect["ok"], false);
+    sh.quit();
+
+    let report_failed =
+        fs::read_to_string(out_failed.join("report.md")).expect("read failed report.md");
+    let result_line = report_failed
+        .lines()
+        .find(|l| l.starts_with("Result: "))
+        .expect("Result line");
+    assert!(
+        result_line.starts_with("Result: FAILED ("),
+        "unexpected Result line:\n{report_failed}"
+    );
+    assert!(
+        !result_line.contains("Window, focus or control changed"),
+        "stale refusal should not appear in FAILED reason:\n{result_line}"
+    );
+    assert!(
+        report_failed.contains(
+            "Dispatched 0 actions, refused 1 stale action(s), assertions passed 0/1, failed requests 1."
+        ),
+        "unexpected summary:\n{report_failed}"
+    );
 }
