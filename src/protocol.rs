@@ -603,6 +603,371 @@ pub fn matches(frame: &Value, condition: &Value) -> Result<bool, PilotError> {
     Ok(true)
 }
 
+fn nonempty_str<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
+    node.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn build_parent_map<'a>(
+    nodes: &'a [Value],
+) -> (HashMap<&'a str, &'a Value>, HashMap<&'a str, &'a str>) {
+    let mut by_id: HashMap<&'a str, &'a Value> = HashMap::with_capacity(nodes.len());
+    let mut parent_of: HashMap<&'a str, &'a str> = HashMap::new();
+    for node in nodes {
+        if let Some(id) = node_id(node) {
+            by_id.insert(id, node);
+            if let Some(children) = node.get("children").and_then(Value::as_array) {
+                for child in children.iter().filter_map(Value::as_str) {
+                    parent_of.entry(child).or_insert(id);
+                }
+            }
+        }
+    }
+    (by_id, parent_of)
+}
+
+fn nearest_ancestor<'a>(
+    node: &Value,
+    by_id: &HashMap<&'a str, &'a Value>,
+    parent_of: &HashMap<&'a str, &'a str>,
+    require_id: bool,
+) -> Option<&'a Value> {
+    let mut cursor = node_id(node)?;
+    let mut visited: HashSet<&str> = HashSet::new();
+    visited.insert(cursor);
+    while let Some(&parent_id) = parent_of.get(cursor) {
+        if !visited.insert(parent_id) {
+            break;
+        }
+        let parent = by_id.get(parent_id).copied()?;
+        let has_id = nonempty_str(parent, "id").is_some();
+        let has_name = nonempty_str(parent, "name").is_some();
+        if (require_id && has_id) || (!require_id && (has_id || has_name)) {
+            return Some(parent);
+        }
+        cursor = parent_id;
+    }
+    None
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn format_node_label(node: &Value, include_ref: bool) -> String {
+    let mut out = String::new();
+    if include_ref {
+        if let Some(r) = nonempty_str(node, "ref") {
+            out.push('[');
+            out.push_str(r);
+            out.push_str("] ");
+        }
+    }
+    match (nonempty_str(node, "role"), nonempty_str(node, "id")) {
+        (Some(role), Some(id)) => {
+            out.push_str(role);
+            out.push('#');
+            out.push_str(id);
+        }
+        (Some(role), None) => out.push_str(role),
+        (None, Some(id)) => {
+            out.push('#');
+            out.push_str(id);
+        }
+        (None, None) => out.push_str("Node"),
+    }
+    if let Some(name) = nonempty_str(node, "name") {
+        out.push(' ');
+        out.push_str(&serde_json::to_string(&truncate_label(name, 40)).unwrap_or_default());
+    }
+    out
+}
+
+fn push_unique(vec: &mut Vec<String>, item: String) {
+    if !vec.contains(&item) {
+        vec.push(item);
+    }
+}
+
+fn format_within_example(container_id: &str, target: &Value) -> String {
+    let cid = serde_json::to_string(container_id).unwrap_or_else(|_| format!(r#""{container_id}""#));
+    let mut parts = vec![format!(r#""within":{{"id":{cid}}}"#)];
+    if let Some(obj) = target.as_object() {
+        for (k, v) in obj {
+            if k != "within" {
+                if let (Ok(kj), Ok(vj)) = (serde_json::to_string(k), serde_json::to_string(v)) {
+                    parts.push(format!("{kj}:{vj}"));
+                }
+            }
+        }
+    } else {
+        parts.push("...".to_owned());
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_chars: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0; b_chars.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b_chars.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+fn is_substring_pair(a: &str, b: &str) -> bool {
+    let shorter = a.chars().count().min(b.chars().count());
+    shorter >= 2 && (a.contains(b) || b.contains(a))
+}
+
+fn is_close_typo(a: &str, b: &str) -> bool {
+    let len_a = a.chars().count();
+    let len_b = b.chars().count();
+    len_a >= 3 && len_b >= 3 && len_a.abs_diff(len_b) <= 2 && edit_distance(a, b) <= 2
+}
+
+/// Format an actionable error message when a target matches 0 or multiple nodes.
+pub fn format_target_error(nodes: &[Value], found: &[Value], target: &Value) -> String {
+    let header = format!("Expected one visible target, found {}", found.len());
+    if found.len() == 1 {
+        return header;
+    }
+
+    let (by_id, parent_of) = build_parent_map(nodes);
+    let mut lines = vec![header];
+
+    if found.len() > 1 {
+        lines.push("candidates:".to_owned());
+        for node in found.iter().take(5) {
+            let mut entry = format!("  - {}", format_node_label(node, true));
+            if let Some(anc) = nearest_ancestor(node, &by_id, &parent_of, false) {
+                entry.push_str(&format!(" (in {})", format_node_label(anc, false)));
+            }
+            lines.push(entry);
+        }
+        if found.len() > 5 {
+            lines.push(format!("  - ... and {} more", found.len() - 5));
+        }
+
+        let mut distinct_container_ids = Vec::new();
+        let mut distinct_names = Vec::new();
+        for node in found {
+            if let Some(anc) = nearest_ancestor(node, &by_id, &parent_of, true) {
+                if let Some(id) = nonempty_str(anc, "id") {
+                    push_unique(&mut distinct_container_ids, id.to_owned());
+                }
+            }
+            if let Some(name) = nonempty_str(node, "name") {
+                push_unique(&mut distinct_names, name.to_owned());
+            }
+        }
+
+        if distinct_container_ids.len() >= 2 {
+            let examples: Vec<String> = distinct_container_ids
+                .iter()
+                .take(3)
+                .map(|id| format_within_example(id, target))
+                .collect();
+            lines.push(format!(
+                "hint: disambiguate with within: {}",
+                examples.join(" or ")
+            ));
+        }
+        if distinct_names.len() >= 2 {
+            let examples: Vec<String> = distinct_names
+                .iter()
+                .take(3)
+                .map(|n| {
+                    format!(
+                        r#""name": {}"#,
+                        serde_json::to_string(n).unwrap_or_else(|_| format!(r#""{n}""#))
+                    )
+                })
+                .collect();
+            lines.push(format!(
+                "hint: disambiguate by adding {}",
+                examples.join(" or ")
+            ));
+        }
+        if let Some(first_ref) = found.iter().find_map(|n| nonempty_str(n, "ref")) {
+            lines.push(format!(
+                "hint: or target the latest snapshot ref directly (e.g. \"{first_ref}\")"
+            ));
+        }
+        return lines.join("\n");
+    }
+
+    // found.is_empty(): surface up to 3 closest candidates and likely causes.
+    let selector = target.as_object();
+    let want_id = nonempty_str(target, "id").map(str::to_ascii_lowercase);
+    let want_name = nonempty_str(target, "name").map(str::to_ascii_lowercase);
+    let want_contains = nonempty_str(target, "contains").map(str::to_ascii_lowercase);
+    let want_role = nonempty_str(target, "role");
+    let want_disabled = selector.and_then(|s| s.get("disabled").and_then(Value::as_bool));
+    let want_hit = selector.and_then(|s| s.get("hit").and_then(Value::as_bool));
+    let want_focused = selector.and_then(|s| s.get("focused").and_then(Value::as_bool));
+    let has_within = selector.is_some_and(|s| s.contains_key("within"));
+
+    let mut ranked: Vec<(i32, usize, &Value, Vec<&'static str>)> = Vec::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        let mut score = 0i32;
+        let mut reasons: Vec<&'static str> = Vec::new();
+        let mut exact_text_match = false;
+
+        if target.is_null() {
+            if nonempty_str(node, "role").is_some_and(is_typeable_role) {
+                score += 30;
+                if node.get("focused").and_then(Value::as_bool) == Some(true) {
+                    score += 20;
+                } else {
+                    reasons.push("not focused");
+                }
+            }
+        } else {
+            if let (Some(want), Some(actual)) =
+                (want_id.as_deref(), nonempty_str(node, "id"))
+            {
+                let actual_lower = actual.to_ascii_lowercase();
+                if actual_lower == want {
+                    score += 100;
+                    exact_text_match = true;
+                } else if is_substring_pair(&actual_lower, want) {
+                    score += 60;
+                    reasons.push("partial id");
+                } else if is_close_typo(&actual_lower, want) {
+                    score += 45;
+                    reasons.push("similar id");
+                }
+            }
+
+            if let Some(actual) = nonempty_str(node, "name") {
+                let actual_lower = actual.to_ascii_lowercase();
+                if let Some(want) = want_name.as_deref() {
+                    if actual_lower == want {
+                        score += 80;
+                        exact_text_match = true;
+                    } else if is_substring_pair(&actual_lower, want) {
+                        score += 50;
+                        reasons.push("partial name");
+                    } else if is_close_typo(&actual_lower, want) {
+                        score += 35;
+                        reasons.push("similar name");
+                    }
+                }
+                if let Some(needle) = want_contains.as_deref() {
+                    if actual_lower.contains(needle) {
+                        score += 50;
+                        exact_text_match = true;
+                    }
+                }
+            }
+
+            if let Some(want) = want_role {
+                if nonempty_str(node, "role") == Some(want) {
+                    score += 20;
+                    if score == 20 {
+                        reasons.push("same role");
+                    }
+                }
+            }
+        }
+
+        if score == 0 {
+            continue;
+        }
+
+        let is_disabled = node.get("disabled").and_then(Value::as_bool) == Some(true);
+        if is_disabled && want_disabled != Some(true) {
+            reasons.push("disabled");
+        } else if !is_disabled && want_disabled == Some(true) {
+            reasons.push("enabled");
+        }
+        if node.get("hit").and_then(Value::as_bool) == Some(false) && want_hit != Some(false) {
+            reasons.push("hit=false");
+        }
+        if want_focused == Some(true)
+            && node.get("focused").and_then(Value::as_bool) != Some(true)
+        {
+            reasons.push("focused=false");
+        }
+        if has_within && exact_text_match {
+            reasons.push("outside within");
+        }
+
+        ranked.push((score, idx, node, reasons));
+    }
+
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.truncate(3);
+
+    if ranked.is_empty() {
+        if nodes.is_empty() {
+            lines.push("hint: UI tree is empty; call snapshot/observe again".to_owned());
+        } else {
+            lines.push(
+                "hint: no similar controls found; call snapshot/observe to inspect the current UI tree"
+                    .to_owned(),
+            );
+        }
+        return lines.join("\n");
+    }
+
+    let mut saw_disabled = false;
+    let mut saw_hit_false = false;
+    let mut saw_unfocused = false;
+    let mut saw_outside_within = false;
+    lines.push("candidates:".to_owned());
+    for (_, _, node, reasons) in &ranked {
+        saw_disabled |= reasons.contains(&"disabled");
+        saw_hit_false |= reasons.contains(&"hit=false");
+        saw_unfocused |= reasons.contains(&"focused=false") || reasons.contains(&"not focused");
+        saw_outside_within |= reasons.contains(&"outside within");
+        let mut entry = format!("  - {}", format_node_label(node, true));
+        if let Some(anc) = nearest_ancestor(node, &by_id, &parent_of, false) {
+            entry.push_str(&format!(" (in {})", format_node_label(anc, false)));
+        }
+        if !reasons.is_empty() {
+            entry.push_str(&format!(" [{}]", reasons.join(", ")));
+        }
+        lines.push(entry);
+    }
+
+    let mut hints = Vec::new();
+    if saw_disabled {
+        hints.push("hint: matching control is disabled; wait for it to become enabled or satisfy its precondition");
+    }
+    if saw_hit_false {
+        hints.push("hint: matching control has hit=false (occluded, scrolled off-screen, or covered by an overlay)");
+    }
+    if saw_unfocused {
+        hints.push("hint: matching control is not focused; focus it before retrying");
+    }
+    if saw_outside_within {
+        hints.push("hint: matching control exists outside the specified within container");
+    }
+    if hints.is_empty() {
+        hints.push("hint: check selector spelling/filters or re-observe to use a current ref");
+    }
+    for hint in hints.into_iter().take(2) {
+        lines.push(hint.to_owned());
+    }
+
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

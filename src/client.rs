@@ -449,10 +449,9 @@ impl Session {
             find(nodes, &target)?
         };
         if found.len() != 1 {
-            return Err(PilotError::bad_request(format!(
-                "Expected one visible target, found {}",
-                found.len()
-            )));
+            return Err(PilotError::bad_request(
+                crate::protocol::format_target_error(nodes, &found, &target),
+            ));
         }
         let matched = &found[0];
         if op == "type" && matched.get("role").and_then(Value::as_str) == Some("PasswordInput") {
