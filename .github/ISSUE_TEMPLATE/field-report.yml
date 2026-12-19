@@ -1,0 +1,71 @@
+name: Field report (try GPUI Pilot)
+description: Tried the demo or embedded Pilot in your own GPUI app? Tell us what happened, including where you got stuck.
+title: "[field report] "
+labels: ["field-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying GPUI Pilot! Rough notes are welcome, and so are reports that you got stuck.
+        Please **do not paste secrets, private UI text or screenshots of private data**. Redacted summaries are fine.
+  - type: dropdown
+    id: scope
+    attributes:
+      label: What did you try?
+      options:
+        - "Demo only (./scripts/demo-race.sh and/or ./scripts/demo.sh)"
+        - "Embedded Pilot in my own GPUI app"
+        - "Both"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: Did it work end to end?
+      options:
+        - "Yes, worked first time"
+        - "Worked after some fixing (details below)"
+        - "No, I got stuck (details below)"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: macOS version, chip, Rust version (`rustc --version`), Pilot commit or tag
+      placeholder: "macOS 26.1, M3, rustc 1.100.0, v0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: stack
+    attributes:
+      label: GPUI stack (if you used your own app)
+      description: gpui / GPUI Kit / gpui-component versions, or a fork / vendored GPUI
+      placeholder: "gpui 0.3.0 + gpui-component 1.0.0"
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup time and blockers
+      description: Roughly how long setup and the first build took, which steps you followed, and anything that confused or blocked you
+    validations:
+      required: true
+  - type: textarea
+    id: run
+    attributes:
+      label: What you ran and what you saw
+      description: Commands, expected vs observed result, relevant timeline event numbers or error messages (redacted)
+      render: text
+  - type: dropdown
+    id: reuse
+    attributes:
+      label: Would you use it again on your next UI change?
+      options:
+        - "Yes"
+        - "Maybe"
+        - "No"
+        - "Not applicable (demo only)"
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would make it worth adopting?
+      description: Missing features, rough edges, or what would make you pick it over your current approach
