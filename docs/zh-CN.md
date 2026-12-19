@@ -13,7 +13,7 @@
 ## 为什么与众不同
 
 - **守卫令牌（Guard token）** — 操作绑定到观测时的那一帧；标识、布局、焦点或状态只要变化就直接拒绝（`stale_ref`）。
-- **内联 `expect`** — 写入只执行一次，结果不明确时绝不重放（`outcome: unknown`）；动作完成后立刻验证预期状态变化。
+- **只写一次，随后验证** — 每个操作只发送一次，结果不明确时绝不重放（`outcome: unknown`）。内联 `expect` 在操作完成后立刻检查预期变化；`--batch` 模式下最后一次输入之后必须跟一条断言，否则判为失败。
 - **因果时间线** — 独立的 `--follow` 连接区分 `platform` / `pilot` / `gpui`，记录被拒绝的操作（`REJECTED (stale_ref)`），显式标注缺口（`dropped_before` / `data.truncated`），并导出离线 `timeline.html`。
 
 可搭配任意 CLI、Rust 测试代码或 MCP 客户端使用，完全离线运行，无需内置模型、API Key 或托管账号。
@@ -29,6 +29,8 @@ cd gpui-pilot
 ```
 
 第一次运行会下载 Rust 依赖，校验 GPUI 0.3.0 源码压缩包，并在 `target/` 下应用[小补丁](../patches/gpui-0.3.0.patch)，不会修改 Cargo 缓存或其他仓库。
+
+> **第一幕会发出一次真实的 macOS 鼠标点击。** 它需要示例窗口可见，并且终端已获得辅助功能权限（系统设置 › 隐私与安全性 › 辅助功能），运行时会移动鼠标指针。没有该权限时，可以运行 `./scripts/demo-race.sh --act2-only`：Pilot 自己的操作经由 GPUI 派发，不需要额外权限。
 
 | 命令 | 说明 |
 | --- | --- |
@@ -62,6 +64,8 @@ gpui-pilot --version
 应用端需显式开启可选的 `gpui` 功能（详见[接入指南](embedding.md)），并在**调试构建**中设置 `GPUI_PILOT=1` 启动零配置本地自动发现：
 
 ```sh
+# 在你的应用目录中：让 Cargo 使用本地打过补丁的 GPUI 0.3.0
+PILOT_CONFIG=$(python3 /path/to/gpui-pilot/scripts/prepare-gpui.py)
 GPUI_PILOT=1 cargo run --features pilot --config "$PILOT_CONFIG"
 ```
 
@@ -82,7 +86,7 @@ gpui-pilot --mcp
 
 - **GPUI 0.3.0** — crates.io 发布版本，在 `target/` 内应用补丁。
 - **GPUI Kit 1.0** — 标准 GPUI 后端（可通过 `./scripts/demo.sh --kit` 验证）。
-- **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证；相关说明与已知注意事项见 [`docs/release-issues.md`](release-issues.md)。
+- **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证。已知注意事项：`--contains` 目前只匹配控件名称，输入框里的文本请用 `snapshot --json` 检查（详见 [`docs/release-issues.md`](release-issues.md)）。
 
 CLI 通过 Unix socket 工作，目前无 Windows 原生宿主或通用桌面截屏。控件需要稳定的 ID 和无障碍元数据才能被可靠识别；自绘区域和系统原生菜单可能需要单独检查。
 

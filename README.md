@@ -15,7 +15,7 @@ Run `./scripts/demo-race.sh` on macOS to see Act 1 (naive coordinate click hits 
 ## Why GPUI Pilot is different
 
 - **Guard token** — actions bind to the exact frame observed; identity, layout, focus, or state change → refused (`stale_ref`).
-- **Inline `expect`** — single-write, never replayed on ambiguity (`outcome: unknown`); verify the intended state change right after the action.
+- **Single write, then verify** — an action is sent once and never replayed when its outcome is ambiguous (`outcome: unknown`). An inline `expect` checks the intended change right after the action, and `--batch` fails unless an assertion follows the last input.
 - **Causal timeline** — separate `--follow` connection distinguishes `platform` / `pilot` / `gpui`, logs rejected actions (`REJECTED (stale_ref)`), marks gaps explicitly (`dropped_before` / `data.truncated`), and exports offline `timeline.html`.
 
 Bring your own CLI, Rust test harness, or MCP client. Pilot runs locally with no bundled model, API key, or hosted account.
@@ -31,6 +31,8 @@ cd gpui-pilot
 ```
 
 The first run downloads dependencies, verifies the GPUI 0.3.0 archive, and applies the [small patch](patches/gpui-0.3.0.patch) inside `target/`. It leaves your Cargo registry and other checkouts untouched.
+
+> **Act 1 posts a real macOS mouse click.** It needs a visible demo window and Accessibility permission for your terminal (System Settings › Privacy & Security › Accessibility), and it moves your pointer. Without that permission, run `./scripts/demo-race.sh --act2-only`; Pilot's own actions go through GPUI and need no extra permission.
 
 | Command | What it runs |
 | --- | --- |
@@ -58,6 +60,8 @@ gpui-pilot --version
 The default build includes the Unix socket client, JSONL shell, MCP server, and Rust locators. To inspect an app, [enable the macOS host](docs/embedding.md) with the optional `gpui` feature and start your **debug** build with `GPUI_PILOT=1` (zero-config private per-user discovery):
 
 ```sh
+# In your app checkout: point Cargo at the locally patched GPUI 0.3.0
+PILOT_CONFIG=$(python3 /path/to/gpui-pilot/scripts/prepare-gpui.py)
 GPUI_PILOT=1 cargo run --features pilot --config "$PILOT_CONFIG"
 ```
 
@@ -78,7 +82,7 @@ When multiple GPUI apps run at once, select one with `--app <name>` or `--pid <p
 
 - **GPUI 0.3.0** — crates.io release, patched locally inside `target/`.
 - **GPUI Kit 1.0** — standard GPUI backend (`./scripts/demo.sh --kit`).
-- **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/); see notes and current caveats in [`docs/release-issues.md`](docs/release-issues.md).
+- **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/). Known caveat: `--contains` currently matches control names only, so check typed input values with `snapshot --json` (details in [`docs/release-issues.md`](docs/release-issues.md)).
 
 The CLI works over Unix sockets. There is no Windows host or general desktop capture. Controls need stable IDs and accessibility metadata to show up reliably; custom drawing and native system menus may need separate checks.
 
