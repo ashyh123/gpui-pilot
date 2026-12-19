@@ -30,13 +30,13 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - [x] 升级定位歧义报错（`Expected one visible target, found N`），列出候选控件详情与 `within` 消歧建议，让 Agent 单轮自纠错。
 - [x] 通过本地私有实例自动发现与重编译/重启无感续连（`LazySession`），消灭手工复制 `GPUI_PILOT_SOCKET`。
 - [x] 交付开箱即用的 IDE / Coding Agent `.mcp.json` 模板（[docs/ide-mcp.md](ide-mcp.md)）与精悍的官方 Agent Skill（[skills/gpui-pilot/SKILL.md](../skills/gpui-pilot/SKILL.md)），覆盖自动接入、编译重启验证闭环、基于极薄原语的焦点/无障碍/窄窗走查及已知失败防误报校验。
-- [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用，并在对外提交 `zedis` 弹窗焦点问题前先完成四象限对照确认），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
+- [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用；`zedis` 弹窗焦点四象限对照已完成，见 [zedis 焦点验证报告](zedis-focus-verification.md)），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
 
 ## 第三阶段　持续减薄 GPUI 补丁与接入摩擦
 
 - [x] 为每处补丁列出对应测试、关闭路径开销和可替代的公开 API（见 [GPUI 补丁清单](patch-inventory.md)）。
-- [ ] 扩展 `scripts/prepare-gpui.py --check`，在清单检查之外核对 Cargo 实际依赖解析结果（`cargo tree`），并补充针对 `gpui-pre`、fork 与 vendored GPUI 的 `git apply --3way` 实用指南。
-- [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，约 5 行），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
+- [x] 扩展 `scripts/prepare-gpui.py --check`，在清单检查之外核对 Cargo 实际依赖解析结果（`cargo tree`），并补充针对 `gpui-pre`、fork 与 vendored GPUI 的 `git apply --3way` 实用指南（见 [接入指南](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)）。
+- [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，约 5 行，PR 包已备好见 [patches/upstream/README.md](../patches/upstream/README.md)），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
 
 ## 暂缓项与重启门控
 

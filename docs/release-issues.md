@@ -67,7 +67,7 @@
 
 - **改动范围**：`Cargo.toml` + `src/root.rs` 共 `+8` 行；冷构建 `1m 42s`；2 次独立 clean-launch 复现。
 - **发现的问题**：
-  1. **应用缺陷 — 弹窗关闭焦点丢失**：通过 `Escape` 或点击 `Button#dialog-form-cancel` 关闭 `Dialog#dialog-0` 后，焦点变为空（`focused: []`），未回到触发按钮 `Button#servers-empty-add`。
+  1. **已更正 — 弹窗关闭并非丢焦点（原误判）**：复测表明通过 `Escape` 或 `Button#dialog-form-cancel` 关闭 `Dialog#dialog-0` 时，`gpui-component` 正确将焦点恢复到了冷启动时的 `servers-empty-page`（见 [zedis 四象限焦点验证](zedis-focus-verification.md)）。此前 `focused: []` 的主要原因是 Pilot 无法区分“无焦点”与“焦点落在缺少 `.role(Role::Region)` 的容器上”。
   2. **无障碍缺失 — 表单错误弹窗无可读文本**：空 `host` 提交时视觉上渲染 `• host: Required`，但 `Alert#dialog-form-alert` 的 `name` 为空且 `value` 为 `null`。
   3. **Pilot 识别限制（BUG-07）**：`Button#settings` 因仅绑定 `.dropdown_menu(...)` 被误标为 `[disabled]`。
   4. **无障碍与焦点**：侧边栏折叠后 ID 从 `sidebar-collapse-toggle` 切换为 `sidebar-rail-toggle` 且缺少 `[collapsed]` 状态；`Dialog#dialog-0` 内 `Tab` 轮转在 `Button#close` 后存在 1 个未暴露的焦点死停；多个输入框共用 `#input-state`、`Tab#0..5` 缺少稳定 ID。
