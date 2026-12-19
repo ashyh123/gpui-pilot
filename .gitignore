@@ -5,3 +5,6 @@
 /examples/demo-app/target/
 __pycache__/
 *.pyc
+
+# Internal execution plan (local only)
+docs/launch-plan.zh-CN.md

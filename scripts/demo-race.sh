@@ -207,6 +207,8 @@ print(f"  verified shift: delete-all-btn center=({dcx:.2f}, {dcy:.2f}) matches s
 print(f"  status: {text}")
 PY
   echo "${RED}Act 1: naive clicker hit delete-all-btn -> Tasks: 0 (DATA LOST)${RESET}"
+  # Optional pause so screen recordings can show each result (default: none).
+  sleep "${RACE_HOLD:-0}"
 fi
 
 if (( run_act1 && run_act2 )); then
@@ -221,8 +223,10 @@ if (( run_act2 )); then
   assert_reset_state
   pilot click --id sync-btn >/dev/null
 
-  python3 - "$PILOT_BIN" "$SOCK" "$OUT_DIR" "$RED" "$GREEN" "$RESET" <<'PY'
-import json, subprocess, sys, time
+  python3 -u - "$PILOT_BIN" "$SOCK" "$OUT_DIR" "$RED" "$GREEN" "$RESET" <<'PY'
+import json, os, subprocess, sys, time
+
+hold = float(os.environ.get("RACE_HOLD", "0") or 0)
 
 pilot_bin, sock, out_dir, red, green, reset = sys.argv[1:7]
 
@@ -264,6 +268,7 @@ try:
     assert rejected.get("code") == "stale_ref", f"expected code=stale_ref, got: {rejected}"
     msg = rejected.get("error", "")
     print(f"{red}REJECTED: Window, focus or control changed. Observe again.{reset} (code={rejected.get('code')}, msg={msg})")
+    time.sleep(hold / 2)
 
     snap2 = send({"op": "snapshot"})
     assert snap2.get("ok") is True, f"re-observe failed: {snap2}"
@@ -296,6 +301,7 @@ finally:
             pass
     proc.wait(timeout=5)
 PY
+  sleep "${RACE_HOLD:-0}"
 
   echo "${BOLD}[race] Verifying timeline rejected entry${RESET}"
   kill -0 "$FOLLOW_PID"
