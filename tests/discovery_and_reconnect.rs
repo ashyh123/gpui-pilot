@@ -221,7 +221,10 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
     assert_eq!(live[0].socket, live_sock);
 
     assert!(!dead_path.exists(), "dead PID record should be removed");
-    assert!(!stale_path.exists(), "missing socket record should be removed");
+    assert!(
+        !stale_path.exists(),
+        "missing socket record should be removed"
+    );
     assert!(!corrupt_path.exists(), "corrupt record should be removed");
 
     drop(server);
@@ -350,8 +353,7 @@ fn auto_socket_path_and_env_server_config_auto_and_symlink_rejection() {
         .expect("auto socket config");
     assert!(bg);
     assert!(cfg.socket_path.starts_with(&reg));
-    let expected = default_auto_socket_path("My App!!")
-        .expect("default_auto_socket_path");
+    let expected = default_auto_socket_path("My App!!").expect("default_auto_socket_path");
     assert!(expected.to_string_lossy().contains("my-app-"));
     assert!(expected.to_string_lossy().ends_with(".sock"));
 

@@ -895,11 +895,8 @@ fn format_instances_table(instances: &[InstanceRecord]) -> String {
 }
 
 fn run_ps(cfg: &Config) -> ExitCode {
-    let instances = discovery::filter_instances(
-        discovery::discover_instances(),
-        cfg.app.as_deref(),
-        cfg.pid,
-    );
+    let instances =
+        discovery::filter_instances(discovery::discover_instances(), cfg.app.as_deref(), cfg.pid);
     if cfg.json_output {
         emit_json(&json!({ "ok": true, "instances": instances }));
     } else {
@@ -1004,9 +1001,7 @@ fn collect_doctor_id_diagnostics(
         Err(e) => return DoctorDiagnostics::ObserveFailed(e.to_string()),
     };
     let Some(nodes) = obs.get("nodes").and_then(Value::as_array) else {
-        return DoctorDiagnostics::ObserveFailed(
-            "observe response missing nodes array".to_owned(),
-        );
+        return DoctorDiagnostics::ObserveFailed("observe response missing nodes array".to_owned());
     };
     DoctorDiagnostics::Checked {
         unstable: find_unstable_id_controls(nodes),

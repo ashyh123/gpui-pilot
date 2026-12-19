@@ -99,15 +99,15 @@ fn duplicate_id_in_distinct_containers_suggests_within_and_allows_retry() {
             "token": "t-replace-in", "children": []
         }),
     ];
-    let (_dir, _server, dispatched, mut session) =
-        spawn_session("lh-w", nodes);
+    let (_dir, _server, dispatched, mut session) = spawn_session("lh-w", nodes);
 
     let err = session
         .action("click", action_args(json!({ "id": "input-state" })))
         .expect_err("ambiguous target should fail");
     assert_eq!(err.code, code::BAD_REQUEST);
     assert!(
-        err.message.starts_with("Expected one visible target, found 2"),
+        err.message
+            .starts_with("Expected one visible target, found 2"),
         "unexpected prefix: {}",
         err.message
     );
@@ -122,8 +122,11 @@ fn duplicate_id_in_distinct_containers_suggests_within_and_allows_retry() {
         err.message
     );
     assert!(
-        err.message.contains(r#"{"within":{"id":"find-bar"},"id":"input-state"}"#)
-            && err.message.contains(r#"{"within":{"id":"replace-bar"},"id":"input-state"}"#),
+        err.message
+            .contains(r#"{"within":{"id":"find-bar"},"id":"input-state"}"#)
+            && err
+                .message
+                .contains(r#"{"within":{"id":"replace-bar"},"id":"input-state"}"#),
         "missing within disambiguation hint: {}",
         err.message
     );
@@ -161,20 +164,19 @@ fn duplicate_tabs_with_distinct_names_suggest_name_filter() {
             "token": "t-app", "children": []
         }),
     ];
-    let (_dir, _server, _dispatched, mut session) =
-        spawn_session("lh-n", nodes);
+    let (_dir, _server, _dispatched, mut session) = spawn_session("lh-n", nodes);
 
     let err = session
         .action("click", action_args(json!({ "role": "Tab", "id": "0" })))
         .expect_err("ambiguous tabs should fail");
     assert!(
-        err.message.starts_with("Expected one visible target, found 2"),
+        err.message
+            .starts_with("Expected one visible target, found 2"),
         "unexpected prefix: {}",
         err.message
     );
     assert!(
-        err.message.contains(r#"Tab#0 "General""#)
-            && err.message.contains(r#"Tab#0 "Appearance""#),
+        err.message.contains(r#"Tab#0 "General""#) && err.message.contains(r#"Tab#0 "Appearance""#),
         "missing tab candidates: {}",
         err.message
     );
@@ -211,8 +213,7 @@ fn zero_matches_report_disabled_occluded_and_similar_candidates() {
             "token": "t-search", "children": []
         }),
     ];
-    let (_dir, _server, _dispatched, mut session) =
-        spawn_session("lh-z", nodes);
+    let (_dir, _server, _dispatched, mut session) = spawn_session("lh-z", nodes);
 
     // Disabled exact match.
     let disabled_err = session
@@ -305,9 +306,8 @@ fn format_target_error_caps_lists_and_handles_cycles_and_null_target() {
     assert!(cycle_msg.contains("Group#box-b"));
 
     // Null target (unfocused type) surfaces typeable candidates.
-    let inputs = vec![
-        json!({ "ref": "i0", "id": "query", "role": "SearchInput", "name": "Search" }),
-    ];
+    let inputs =
+        vec![json!({ "ref": "i0", "id": "query", "role": "SearchInput", "name": "Search" })];
     let null_msg = format_target_error(&inputs, &[], &Value::Null);
     assert!(null_msg.starts_with("Expected one visible target, found 0"));
     assert!(null_msg.contains("SearchInput#query"));

@@ -757,16 +757,19 @@ fn action_closing_pinned_window_with_expect_does_not_verify_against_fallback_win
         &mut lazy,
     )
     .expect("press reply");
-    assert_eq!(press["result"]["isError"], true, "press should fail with stale_ref, got: {press}");
+    assert_eq!(
+        press["result"]["isError"], true,
+        "press should fail with stale_ref, got: {press}"
+    );
     let body: Value =
         serde_json::from_str(press["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(body["ok"], false);
     assert_eq!(body["code"], "stale_ref");
     assert!(body.get("verified").is_none());
     assert!(
-        body["error"]
-            .as_str()
-            .is_some_and(|e| e.contains("Pinned window 2 closed before expectation could be verified")),
+        body["error"].as_str().is_some_and(
+            |e| e.contains("Pinned window 2 closed before expectation could be verified")
+        ),
         "unexpected error message: {body}"
     );
 

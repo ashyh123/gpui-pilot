@@ -1100,10 +1100,7 @@ impl LazySession {
     pub fn request(&mut self, command: Value) -> Value {
         let needs_connect = self.session.is_none()
             || matches!(&self.target, SocketTarget::Auto { .. })
-                && self
-                    .session
-                    .as_ref()
-                    .is_some_and(Session::transport_broken);
+                && self.session.as_ref().is_some_and(Session::transport_broken);
         if needs_connect {
             let client = match self.connect_client() {
                 Ok(c) => c,

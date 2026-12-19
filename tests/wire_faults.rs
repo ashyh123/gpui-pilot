@@ -106,7 +106,10 @@ impl Peer {
             assert_eq!(request["params"]["op"], op);
             if op != "timeline" {
                 common::validate_ui_operation(&request["params"]).unwrap_or_else(|err| {
-                    panic!("invalid ui operation for {op}: {err}: {}", request["params"])
+                    panic!(
+                        "invalid ui operation for {op}: {err}: {}",
+                        request["params"]
+                    )
                 });
             }
         }
