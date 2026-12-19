@@ -1,6 +1,6 @@
 # GPUI Pilot 中文入门
 
-[开源计划书](roadmap.zh-CN.md) · [接入指南](embedding.md) · [贡献指南](../CONTRIBUTING.md)
+[开源计划书](roadmap.zh-CN.md) · [IDE / MCP 接入](ide-mcp.md) · [Agent Skill](../skills/gpui-pilot/SKILL.md) · [接入指南](embedding.md) · [贡献指南](../CONTRIBUTING.md)
 
 Pilot 让开发者和外部 AI 查看、操作、验证原生 GPUI 界面。它从应用的开发构建读取控件和焦点，通过 GPUI 分发输入，把操作前后的变化写进本地交互时间线。可以完全离线使用已构建的工具，无需配置模型。
 
