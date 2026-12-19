@@ -1,6 +1,6 @@
 # GPUI Pilot 开源计划书
 
-[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md) · [技术储备与设计备忘](future-directions.zh-CN.md)
+[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md) · [技术储备与设计备忘](archive/future-directions.zh-CN.md)
 
 **永久目标。** GPUI Pilot 是 **GPUI 生态里的 Playwright MCP / Chrome DevTools MCP**：以面向 Coding Agent / IDE 的自动化运行插件作为**产品入口**，以**极薄的原生 GPUI 底座**提供支撑。
 
@@ -59,3 +59,5 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - 复现次数、问题分类、独立确认结果、可选的问题或测试链接
 
 每次完成试用后根据证据勾选进度，保持中英文计划书同步。原始轨迹、参数与截图默认留在本地。
+
+历史提案与早期技术储备归档于 `docs/archive/`：[2026-12-18 产品计划提案](archive/product-plan-2026-12-18.zh-CN.md) · [技术储备与设计备忘](archive/future-directions.zh-CN.md)。

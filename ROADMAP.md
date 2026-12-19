@@ -1,6 +1,6 @@
 # GPUI Pilot roadmap
 
-[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md) · [Release Issues](docs/release-issues.md) · [Technical Notes (zh-CN)](docs/future-directions.zh-CN.md)
+[中文计划书](docs/roadmap.zh-CN.md) · [Quickstart](README.md) · [Embed Pilot](docs/embedding.md) · [Release Issues](docs/release-issues.md) · [Technical Notes (zh-CN)](docs/archive/future-directions.zh-CN.md)
 
 **Permanent North Star.** GPUI Pilot is the **Playwright MCP / Chrome DevTools MCP for the GPUI ecosystem**: a Coding Agent / IDE runtime plugin as the **product entry**, backed by an **ultra-thin native GPUI base**.
 
@@ -59,3 +59,5 @@ Copy this outline into a local note. Share only a redacted summary with the proj
 - Reproduction count, classification, independent confirmation, and optional issue or test link
 
 Update the roadmap checkboxes with evidence as trials finish, keeping both language versions in sync. Leave raw traces, parameters, and screenshots local by default.
+
+Historical proposals and early technical notes are archived under `docs/archive/`: [2026-12-18 Product Plan (zh-CN)](docs/archive/product-plan-2026-12-18.zh-CN.md) · [Technical Notes (zh-CN)](docs/archive/future-directions.zh-CN.md).
