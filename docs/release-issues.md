@@ -108,3 +108,20 @@
 2. **`gpui-pilot` `--contains` 文档与实现不一致（需后续修复）**：`src/bin/gpui_pilot.rs:261` 标注 `--contains <text>` 为 `Match substring in name or value`，但 `src/protocol.rs:325-336` 仅匹配 `name` 字段，未匹配 `value`。由于 `gpui-component` 的 `TextInput` 将输入内容写入 `value` 而保留 `name: "Note"`，直接执行 `wait-for --contains "hello gpui-component" --state visible` 会超时。
 3. **纯 `Dialog` 需显式组合页脚与关闭按钮**：`gpui-component 1.0.0` 中普通 `Dialog` 不会根据 `button_props` 自动渲染按钮，需使用 `DialogFooter::new()` 显式放入 `#dialog-cancel` / `#dialog-confirm`（右上角 `Button#close "Close"` 默认渲染）；弹窗打开后 `TextInput#input-state` 自动处于 `[focused]` 状态。
 4. **无额外资源依赖报错**：未显式调用 `.with_assets(...)` 时，`gpui_platform::application()` + `gpui_component::init(cx)` 启动及弹窗开关全程 `app.log` 仅输出 socket 行，无报错或告警。
+
+---
+
+## Field trial #1（Devin，macOS VM）
+
+2026-12-19 在 Devin 云端 macOS VM（macOS 26.6.2，arm64，Apple M4 Pro 虚拟化，具备 GUI 会话）上基于 `4d5ab5e` 执行的 README 快速开始无协助 Agent 实测（原始记录见 [field-trial-1-devin-macos.md](field-trial-1-devin-macos.md)）。本次为 Agent 实测，**不替代外部真人盲测**。
+
+- **实测结论**：修正 Python 3.11+ 与 Rust `1.100.0` 环境问题后，无需修改仓库代码，`./scripts/demo-race.sh --act2-only`、`./scripts/demo.sh`（8 项检查）及完整 `./scripts/demo-race.sh` 均通过；该 VM 下未触发辅助功能（Accessibility）权限弹窗。
+- **耗时参考**：`clone` 0.80 s、`rustup toolchain install 1.100.0 --profile minimal` 3.81 s、首次 `--act2-only`（含依赖下载与编译）80.0 s（CLI 6.28 s，demo 应用 24.61 s）、缓存后 `demo.sh` 4.45 s、完整 `demo-race.sh` 5.56 s。
+
+| 编号 | 状态 | 问题摘要 | 修复 PR | 合并提交 |
+| --- | --- | --- | --- | --- |
+| **F1** | **Fixed** | `tomllib` 要求 Python >= 3.11（macOS 系统自带 Python 3.9.6 触发 `ModuleNotFoundError`）；文档与预检需明确版本要求 | [PR #19](https://github.com/ashyh123/gpui-pilot/pull/19) | `71663b6` |
+| **F2** | **Fixed** | Homebrew 安装的 `rustup` 未将 `rustc`/`cargo` 加入 `PATH`；需纯 bash 版本检查并定位 Rust `1.100.0` 工具链 | [PR #19](https://github.com/ashyh123/gpui-pilot/pull/19) | `71663b6` |
+| **F3** | **Fixed** | `report.md` 将已预期并成功重试恢复的 `stale_ref` 拒绝标为 `Result: FAILED`，与最终通过结论矛盾 | [PR #18](https://github.com/ashyh123/gpui-pilot/pull/18) | `d29661f` |
+| **F4** | **Fixed** | `timeline.html` / `timeline.md` 未定义 `+`、`−`、`~` 及 `after #N` 图例 | [PR #17](https://github.com/ashyh123/gpui-pilot/pull/17) | `a03ee73` |
+| **F5** | **Fixed** | README 中辅助功能权限提示过于绝对，且 `scripts/naive_click.py` 缺少待授权终端/应用名提示；改为条件式说明并补充终端名称 | [PR #16](https://github.com/ashyh123/gpui-pilot/pull/16) | `fb9cef4` |
