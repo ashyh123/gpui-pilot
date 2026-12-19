@@ -97,9 +97,8 @@ assert len(matches) == 1, f"expected 1 TextInput, got {matches}"
 assert matches[0].get("value") == "hello gpui-component", f"unexpected TextInput value: {matches[0]}"
 print(f"  verified: TextInput id={matches[0].get('id')!r} value={matches[0].get('value')!r}")
 PY
-# Note: `wait-for --contains` currently checks `name` only (src/protocol.rs:325-336),
-# so confirm wait-for against the dialog TextInput node here and against the submitted label in step 5.
 pilot wait-for --role TextInput --name Note --state visible
+pilot wait-for --contains "hello gpui-component" --state visible
 
 echo "[component-check] 5/5 close Dialog (Confirm)"
 pilot click --id dialog-confirm

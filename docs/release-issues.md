@@ -99,13 +99,13 @@
 | 1/5 `snapshot`（初始） | `pilot snapshot` | **PASS** | 识别 `Window#window`、`Region#component-check-root`、`Label#submitted-label "Submitted: (none)"`、`Button#open-dialog-btn "Open Dialog"` |
 | 2/5 `click`（打开弹窗） | `pilot click --id open-dialog-btn` + `wait-for --role Dialog --state visible` | **PASS** | 弹出 `Dialog#dialog-0 "Edit Note"`，含 `TextInput#input-state "Note" [focused]`、`Button#dialog-cancel`、`Button#dialog-confirm`、`Button#close` |
 | 3/5 `type`（输入文本） | `pilot click --role TextInput --name Note` + `pilot type "hello gpui-component"` | **PASS** | 输入成功，节点 `value` 更新为 `"hello gpui-component"` |
-| 4/5 `wait-for`（校验输入） | `snapshot --json` + `wait-for --role TextInput --name Note --state visible` | **PASS（含已知偏差）** | `wait-for --contains "hello gpui-component" --state visible` **超时**（见下方发现 2）；`snapshot --json` 确认 `value == "hello gpui-component"` |
+| 4/5 `wait-for`（校验输入） | `snapshot --json` + `wait-for --role TextInput --name Note --state visible` + `wait-for --contains "hello gpui-component" --state visible` | **PASS** | `--contains` 现已同时匹配 `name` 与 `value`（见下方发现 2，已修复）；`snapshot --json` 确认 `value == "hello gpui-component"` |
 | 5/5 关闭 `Dialog` | `pilot click --id dialog-confirm` + `wait-for --role Dialog --state hidden` + `wait-for --contains "Submitted: hello gpui-component" --state visible` | **PASS** | 弹窗关闭，`Label#submitted-label` 更新为 `"Submitted: hello gpui-component"`；`app.log` 无报错 |
 
 ### 实测发现与注意事项
 
 1. **`Input` 自定义 ID 未覆盖 AccessKit 节点 ID（与 BUG-02 一致）**：同时设置 `Input::new(&state).id("note-input").accessibility_id("note-input").aria_label("Note")` 后，`snapshot` 仍暴露 `TextInput#input-state "Note"`。
-2. **`gpui-pilot` `--contains` 文档与实现不一致（需后续修复）**：`src/bin/gpui_pilot.rs:261` 标注 `--contains <text>` 为 `Match substring in name or value`，但 `src/protocol.rs:325-336` 仅匹配 `name` 字段，未匹配 `value`。由于 `gpui-component` 的 `TextInput` 将输入内容写入 `value` 而保留 `name: "Note"`，直接执行 `wait-for --contains "hello gpui-component" --state visible` 会超时。
+2. **`gpui-pilot` `--contains` 文档与实现不一致（Fixed）**：此前 `src/bin/gpui_pilot.rs:261` 标注 `--contains <text>` 为 `Match substring in name or value`，但 `src/protocol.rs` 的 `find()` 仅匹配 `name` 字段，导致 `gpui-component` `TextInput`（`name: "Note"`、`value: "hello gpui-component"`）上执行 `wait-for --contains "hello gpui-component" --state visible` 超时。现已修复为同时匹配 `name` 或 `value` 字符串字段（空值/非字符串仍返回 `false`）。
 3. **纯 `Dialog` 需显式组合页脚与关闭按钮**：`gpui-component 1.0.0` 中普通 `Dialog` 不会根据 `button_props` 自动渲染按钮，需使用 `DialogFooter::new()` 显式放入 `#dialog-cancel` / `#dialog-confirm`（右上角 `Button#close "Close"` 默认渲染）；弹窗打开后 `TextInput#input-state` 自动处于 `[focused]` 状态。
 4. **无额外资源依赖报错**：未显式调用 `.with_assets(...)` 时，`gpui_platform::application()` + `gpui_component::init(cx)` 启动及弹窗开关全程 `app.log` 仅输出 socket 行，无报错或告警。
 

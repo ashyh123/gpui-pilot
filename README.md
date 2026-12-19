@@ -82,7 +82,7 @@ When multiple GPUI apps run at once, select one with `--app <name>` or `--pid <p
 
 - **GPUI 0.3.0** — crates.io release, patched locally inside `target/`.
 - **GPUI Kit 1.0** — standard GPUI backend (`./scripts/demo.sh --kit`).
-- **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/). Known caveat: `--contains` currently matches control names only, so check typed input values with `snapshot --json` (details in [`docs/release-issues.md`](docs/release-issues.md)).
+- **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/) (details in [`docs/release-issues.md`](docs/release-issues.md)).
 
 The CLI works over Unix sockets. There is no Windows host or general desktop capture. Controls need stable IDs and accessibility metadata to show up reliably; custom drawing and native system menus may need separate checks.
 

@@ -338,10 +338,11 @@ pub fn find(nodes: &[Value], target: &Value) -> Result<Vec<Value>, PilotError> {
                     if needle.is_empty() {
                         return false;
                     }
-                    return n
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|name| name.contains(needle));
+                    return ["name", "value"].into_iter().any(|field| {
+                        n.get(field)
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| text.contains(needle))
+                    });
                 }
                 if key == "disabled" {
                     let actual = n.get("disabled").cloned().unwrap_or(Value::Bool(false));
@@ -1049,6 +1050,45 @@ mod tests {
 
         assert!(find(&nodes, &json!({"within": {"role": "Button"}})).is_err());
         assert!(find(&nodes, &json!("missing")).is_err());
+    }
+
+    #[test]
+    fn find_contains_matches_name_or_value_and_rejects_empty_or_non_string() {
+        let nodes = vec![
+            json!({"ref": "r0", "id": "input-state", "role": "TextInput", "name": "Note", "value": "hello gpui-component"}),
+            json!({"ref": "r1", "id": "submitted", "role": "Label", "name": "Submitted: hello gpui-component"}),
+            json!({"ref": "r2", "id": "other", "role": "Button", "name": "Cancel", "value": "dismiss"}),
+            json!({"ref": "r3", "id": "numeric", "role": "Slider", "name": "Volume", "value": 42}),
+        ];
+
+        let by_name = find(&nodes, &json!({"contains": "Note"})).unwrap();
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0]["ref"], "r0");
+
+        let by_value = find(&nodes, &json!({"contains": "gpui-component"})).unwrap();
+        assert_eq!(by_value.len(), 2);
+        assert_eq!(by_value[0]["ref"], "r0");
+        assert_eq!(by_value[1]["ref"], "r1");
+
+        let by_value_only = find(
+            &nodes,
+            &json!({"role": "TextInput", "contains": "hello gpui-component"}),
+        )
+        .unwrap();
+        assert_eq!(by_value_only.len(), 1);
+        assert_eq!(by_value_only[0]["ref"], "r0");
+
+        assert!(find(&nodes, &json!({"contains": "not-present"}))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            find(&nodes, &json!({"contains": ""})).unwrap_err().code,
+            code::BAD_REQUEST
+        );
+        assert_eq!(
+            find(&nodes, &json!({"contains": 42})).unwrap_err().code,
+            code::BAD_REQUEST
+        );
     }
 
     #[test]

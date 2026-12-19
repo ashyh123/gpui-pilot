@@ -41,8 +41,10 @@ Initial release of `gpui-pilot` (source release; not published to crates.io).
 #### Upstream
 - Submitted first minimal upstream hook PR: [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (`Window::dispatch_text_input`; patch kit in [`patches/upstream/README.md`](patches/upstream/README.md)).
 
+### Fixed
+- `--contains` selector now matches substrings in either accessibility `name` or `value`, matching its CLI documentation and enabling `wait-for --contains` on controls such as `gpui-component` `TextInput`.
+
 ### Known Limitations
 - Native host support is **macOS development builds only** (`PilotServer::start_from_env` is a no-op outside debug builds).
 - The optional `gpui` host feature requires a local GPUI 0.3.0 patch applied inside `target/` by `scripts/prepare-gpui.py` (7 hook groups across 6 files; see [`docs/patch-inventory.md`](docs/patch-inventory.md)).
 - `PasswordInput` text entry is blocked.
-- `--contains` currently matches only the accessibility `name` field, not `value` (see [`docs/release-issues.md`](docs/release-issues.md)).
