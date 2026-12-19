@@ -26,10 +26,10 @@ At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c
 
 ## 2. Deliver the Playwright MCP / IDE plugin entry
 
-- [ ] Upgrade [src/mcp.rs](src/mcp.rs) so `ui_screenshot` returns native MCP `image` content blocks and `ui_snapshot` offers an agent-focused compact view that retains `value`, `hit`, `clickable`, `toggled`, `focused`, `disabled`, and `expanded`, benchmarked against full JSON for miss rate and turn count.
-- [ ] Upgrade ambiguous-locator failures (`Expected one visible target, found N`) with candidate details and `within` disambiguation hints so Agents self-correct in one turn.
-- [ ] Remove manual `GPUI_PILOT_SOCKET` copy-paste via private local instance discovery and seamless reconnect across rebuild/restart (`LazySession`).
-- [ ] Ship plug-and-play IDE / Coding Agent `.mcp.json` templates and a concise official Agent Skill (setup, build-restart-verify loop, thin-primitive focus/a11y/narrow-viewport review, plus a known-failure anti-false-positive check).
+- [x] Upgrade [src/mcp.rs](src/mcp.rs) so `ui_screenshot` returns native MCP `image` content blocks and `ui_snapshot` offers an agent-focused compact view that retains `value`, `hit`, `clickable`, `toggled`, `focused`, `disabled`, and `expanded`, benchmarked against full JSON for miss rate and turn count.
+- [x] Upgrade ambiguous-locator failures (`Expected one visible target, found N`) with candidate details and `within` disambiguation hints so Agents self-correct in one turn.
+- [x] Remove manual `GPUI_PILOT_SOCKET` copy-paste via private local instance discovery and seamless reconnect across rebuild/restart (`LazySession`).
+- [x] Ship plug-and-play IDE / Coding Agent `.mcp.json` templates ([docs/ide-mcp.md](docs/ide-mcp.md)) and a concise official Agent Skill ([skills/gpui-pilot/SKILL.md](skills/gpui-pilot/SKILL.md)) covering setup, build-restart-verify loop, thin-primitive focus/a11y/narrow-viewport review, and known-failure anti-false-positive checks.
 - [ ] Run unaided setup and real Coding Agent loop trials across external apps (including at least one plain GPUI app without GPUI Kit, plus a controlled 4-way verification of the `zedis` modal focus case before filing externally), tracking setup time, build wait, retries, and repeat use on subsequent UI edits.
 
 ## 3. Keep thinning the GPUI patch

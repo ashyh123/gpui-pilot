@@ -26,10 +26,10 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 ## 第二阶段　打穿 Playwright MCP / IDE 插件入口
 
-- [ ] 升级 [src/mcp.rs](../src/mcp.rs)，使 `ui_screenshot` 直接返回 MCP 原生 `image` 内容块，并为 `ui_snapshot` 增加面向 Agent 的紧凑视图（必须保留 `value`、`hit`、`clickable`、`toggled`、`focused`、`disabled`、`expanded`），以全量 JSON 为基线对比漏控率与交互轮次。
-- [ ] 升级定位歧义报错（`Expected one visible target, found N`），列出候选控件详情与 `within` 消歧建议，让 Agent 单轮自纠错。
-- [ ] 通过本地私有实例自动发现与重编译/重启无感续连（`LazySession`），消灭手工复制 `GPUI_PILOT_SOCKET`。
-- [ ] 交付开箱即用的 IDE / Coding Agent `.mcp.json` 模板与精悍的官方 Agent Skill（自动接入、编译重启验证闭环、基于极薄原语的焦点/无障碍/窄窗走查，以及已知失败防误报校验）。
+- [x] 升级 [src/mcp.rs](../src/mcp.rs)，使 `ui_screenshot` 直接返回 MCP 原生 `image` 内容块，并为 `ui_snapshot` 增加面向 Agent 的紧凑视图（必须保留 `value`、`hit`、`clickable`、`toggled`、`focused`、`disabled`、`expanded`），以全量 JSON 为基线对比漏控率与交互轮次。
+- [x] 升级定位歧义报错（`Expected one visible target, found N`），列出候选控件详情与 `within` 消歧建议，让 Agent 单轮自纠错。
+- [x] 通过本地私有实例自动发现与重编译/重启无感续连（`LazySession`），消灭手工复制 `GPUI_PILOT_SOCKET`。
+- [x] 交付开箱即用的 IDE / Coding Agent `.mcp.json` 模板（[docs/ide-mcp.md](ide-mcp.md)）与精悍的官方 Agent Skill（[skills/gpui-pilot/SKILL.md](../skills/gpui-pilot/SKILL.md)），覆盖自动接入、编译重启验证闭环、基于极薄原语的焦点/无障碍/窄窗走查及已知失败防误报校验。
 - [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用，并在对外提交 `zedis` 弹窗焦点问题前先完成四象限对照确认），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
 
 ## 第三阶段　持续减薄 GPUI 补丁与接入摩擦
