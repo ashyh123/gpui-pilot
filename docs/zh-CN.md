@@ -20,7 +20,13 @@
 
 ## 快速开始
 
-在已解锁的 Mac 上准备好命令行开发工具、Git、**Python 3.11+**（macOS 自带的 Python 3.9 版本过低，请运行 `brew install python@3.12`）、curl 和 Rust 1.100.0 或更新版本（可使用 `rustup toolchain install 1.100.0 --profile minimal` 单独安装；完成后用 `rustc --version` 验证，若通过 Homebrew 安装 rustup 还需运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`）：
+1. 前置条件：已解锁的 Mac、命令行开发工具（Command Line Tools）、Git 与 curl。
+2. 安装 **Python 3.11+**：`brew install python@3.12`（安装后运行 `python3` 仍可能打印系统自带的 3.9——这是正常的；脚本会自动查找 `python3.12` 或 `python3.11`，也可以显式设置 `PYTHON=/path/to/python3.12`）。
+3. 如尚未安装 **rustup**：运行 `brew install rustup`，然后执行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`——或使用官方安装器 <https://rustup.rs>。
+4. 安装已测试的 Rust 工具链：`rustup toolchain install 1.100.0 --profile minimal`。
+5. 执行 `rustc --version` 验证。
+
+完成后克隆仓库并运行竞态对比演示：
 
 ```sh
 git clone https://github.com/ashyh123/gpui-pilot.git
@@ -28,7 +34,7 @@ cd gpui-pilot
 ./scripts/demo-race.sh
 ```
 
-第一次运行会下载 Rust 依赖，校验 GPUI 0.3.0 源码压缩包，并在 `target/` 下应用[小补丁](../patches/gpui-0.3.0.patch)，不会修改 Cargo 缓存或其他仓库。
+第一次运行会下载依赖并校验 GPUI 0.3.0 源码压缩包。GPUI 补丁（[`patches/gpui-0.3.0.patch`](../patches/gpui-0.3.0.patch)）只应用于 `target/` 下的副本；你的 Cargo registry 源码与其他仓库不会被修改（Cargo 仍会照常将依赖下载到默认缓存目录）。
 
 > 第一幕会发出一次真实的 macOS 鼠标点击并移动鼠标指针。**视你的环境配置而定，macOS 可能会要求**给终端授予辅助功能权限（系统设置 › 隐私与安全性 › 辅助功能）；如果第一幕报权限错误，请先授权或改用 `--act2-only`。Pilot 自己的操作经由 GPUI 派发，不需要额外权限。
 
@@ -40,7 +46,7 @@ cd gpui-pilot
 | `./scripts/demo.sh --kit` | 使用 GPUI Kit 1.0 按钮和应用根视图运行同样的 8 项检查。 |
 | `./scripts/demo.sh --kit --watch` | 操作 GPUI Kit 1.0 示例并同步录制。 |
 
-打开终端打印的 `timeline.html`，即可按来源筛选事件、展开状态差异并查看截图。
+打开终端打印的 `timeline.html`，即可按来源筛选事件并展开状态差异。PNG 截图、`report.md`、`steps.json` 与 `timeline.*` 均位于终端打印的同一 `Artifacts:` 输出目录中（`report.md` 会链接已捕获的 PNG 截图）。
 
 ![真实 GPUI Kit 示例中的控件状态变化](timeline.png)
 

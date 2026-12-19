@@ -333,3 +333,7 @@ fi
 
 echo "${GREEN}[race] PASS${RESET}"
 echo "Timeline: $OUT_DIR/timeline.html"
+if [[ -f "$OUT_DIR/report.md" ]]; then
+  echo "Report:   $OUT_DIR/report.md"
+fi
+echo "Artifacts: $OUT_DIR/"
