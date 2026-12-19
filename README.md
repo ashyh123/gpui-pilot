@@ -1,5 +1,7 @@
 # GPUI Pilot
 
+[![CI](https://github.com/ashyh123/gpui-pilot/actions/workflows/ci.yml/badge.svg)](https://github.com/ashyh123/gpui-pilot/actions/workflows/ci.yml)
+
 **See what changed after a click in a native GPUI app.** Drive a development build from Rust, the command line or an MCP client. Follow real window input and UI changes on a separate connection.
 
 [中文指南](docs/zh-CN.md) · [IDE / MCP setup](docs/ide-mcp.md) · [Agent Skill](skills/gpui-pilot/SKILL.md) · [Embed in an app](docs/embedding.md) · [CLI, Rust and MCP reference](docs/reference.md) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md)
