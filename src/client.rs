@@ -339,7 +339,15 @@ impl Session {
         let mut out = Map::new();
         if let Some(frame) = &self.frame {
             out.insert("revision".into(), json!(self.revision));
-            for k in ["window", "surface", "layer", "focus", "state", "screenshot"] {
+            for k in [
+                "window",
+                "surface",
+                "layer",
+                "focus",
+                "focus_state",
+                "state",
+                "screenshot",
+            ] {
                 if let Some(v) = frame.get(k) {
                     out.insert(k.to_owned(), v.clone());
                 }

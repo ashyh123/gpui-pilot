@@ -281,6 +281,10 @@ fn valid_observation(params: &Value, result: &Value) -> bool {
             "window" => value.is_u64(),
             "state" => value.is_object(),
             "layer" | "focus" | "png" => value.is_string(),
+            "focus_state" => matches!(
+                value.as_str(),
+                Some("none" | "a11y_node" | "non_a11y_handle")
+            ),
             "ready" | "frame" | "surface" | "nodes" => true,
             _ => false,
         })
@@ -393,6 +397,39 @@ mod tests {
             let mut malformed = frame.clone();
             malformed[key] = value;
             assert!(validate_ui(&observe, &malformed).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn valid_observation_checks_optional_focus_state_enum() {
+        let observe = json!({"op":"observe", "window": 2});
+        let base = json!({
+            "ready": true, "window": 2, "surface": 4, "frame": 1,
+            "nodes": [{"key": "a", "id": "root", "role": "Window", "token": "tok"}]
+        });
+
+        // Omitted focus_state stays valid for backward compatibility.
+        assert!(valid_observation(&observe, &base));
+
+        for allowed in ["none", "a11y_node", "non_a11y_handle"] {
+            let mut frame = base.clone();
+            frame["focus_state"] = json!(allowed);
+            assert!(valid_observation(&observe, &frame), "{allowed}");
+        }
+
+        for rejected in [
+            json!(""),
+            json!("unknown"),
+            json!("A11Y_NODE"),
+            Value::Null,
+            json!(true),
+            json!(0),
+            json!([]),
+            json!({}),
+        ] {
+            let mut frame = base.clone();
+            frame["focus_state"] = rejected.clone();
+            assert!(!valid_observation(&observe, &frame), "{rejected}");
         }
     }
 
