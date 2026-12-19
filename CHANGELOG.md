@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-19
+
+Initial release of `gpui-pilot` (source release; not published to crates.io).
+
+### Added
+
+#### Core & Safety
+- Frame-bound guard tokens (`ActionGuard`) that bind actions to the exact observed frame and reject changed windows, focus, layout, or control identity with `stale_ref`.
+- Single-write, no-replay action execution: observations are retried, never input dispatch; ambiguous transport outcomes surface as `outcome: unknown` instead of replaying clicks or keystrokes.
+- Inline `expect` postconditions on actions, with `--batch` mode requiring a final assertion and stopping on first failure.
+- `PasswordInput` text entry is blocked until secret redaction is available, and password values are omitted from snapshots.
+- Blind `enter` auto-confirm is disabled on `Warning` and `Critical` prompts.
+- `focus_state` (`none` / `a11y_node` / `non_a11y_handle`) distinguishes missing focus from focus held by a non-accessibility `FocusHandle`.
+- macOS zombie-window filtering in `SimpleHost::live_windows` so closed windows are excluded from the live window stack.
+
+#### CLI, Rust & MCP
+- Zero-socket private per-user instance discovery via `GPUI_PILOT=1` (or `GPUI_PILOT_SOCKET=auto`), `gpui-pilot ps` / `ps --json`, and automatic reconnection across app restarts (`LazySession`).
+- Multimodal MCP server (`gpui-pilot --mcp`): `ui_screenshot` returns a native MCP `image/png` content block alongside the text summary, and `ui_snapshot` supports compact output (`format: "compact"`).
+- Actionable locator disambiguation and zero-match hints across CLI and protocol errors.
+- Official Agent Skill at [`skills/gpui-pilot/SKILL.md`](skills/gpui-pilot/SKILL.md) and IDE MCP configuration guide at [`docs/ide-mcp.md`](docs/ide-mcp.md).
+
+#### Causal Timeline
+- Separate `--follow` event stream distinguishing `platform`, `pilot`, and `gpui` sources.
+- Rejected action logging (`REJECTED (stale_ref)`) with a `Rejected only` filter in `timeline.html`.
+- Explicit gap and truncation markers (`dropped_before` and `data.truncated`).
+- Offline timeline exports: `timeline.html`, `timeline.md`, and `timeline.jsonl`.
+
+#### Compatibility, Demos & CI
+- Verified on macOS with **GPUI 0.3.0**, **GPUI Kit 1.0**, and **gpui-component 1.0**.
+- Interactive demos and checks: [`examples/demo-app`](examples/demo-app), [`examples/component-check`](examples/component-check), [`scripts/demo.sh`](scripts/demo.sh), and [`scripts/demo-race.sh`](scripts/demo-race.sh) (captured in [`docs/race-demo.gif`](docs/race-demo.gif)).
+- Compatibility checker [`scripts/prepare-gpui.py`](scripts/prepare-gpui.py) (`--check`) that validates Cargo dependency graphs and patch conflicts before building.
+- GitHub Actions workflow ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) covering `client`, `python`, `host-build`, and required `host-smoke` jobs.
+
+#### Upstream
+- Submitted first minimal upstream hook PR: [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (`Window::dispatch_text_input`; patch kit in [`patches/upstream/README.md`](patches/upstream/README.md)).
+
+### Known Limitations
+- Native host support is **macOS development builds only** (`PilotServer::start_from_env` is a no-op outside debug builds).
+- The optional `gpui` host feature requires a local GPUI 0.3.0 patch applied inside `target/` by `scripts/prepare-gpui.py` (7 hook groups across 6 files; see [`docs/patch-inventory.md`](docs/patch-inventory.md)).
+- `PasswordInput` text entry is blocked.
+- `--contains` currently matches only the accessibility `name` field, not `value` (see [`docs/release-issues.md`](docs/release-issues.md)).
