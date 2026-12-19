@@ -22,7 +22,13 @@ Bring your own CLI, Rust test harness, or MCP client. Pilot runs locally with no
 
 ## Quickstart
 
-On an unlocked Mac with Command Line Tools, Git, **Python 3.11+** (macOS system Python 3.9 is too old — run `brew install python@3.12`), curl, and Rust 1.100.0 or newer (`rustup toolchain install 1.100.0 --profile minimal`; verify with `rustc --version`, and for Homebrew rustup run `export PATH="$(brew --prefix rustup)/bin:$PATH"`):
+1. Prerequisites: an unlocked Mac, Command Line Tools, Git, and curl.
+2. Install **Python 3.11+**: `brew install python@3.12` (`python3` may still print system 3.9 afterward — that is normal; the scripts automatically find `python3.12` or `python3.11`, or you can set `PYTHON=/path/to/python3.12`).
+3. Install **rustup** if not yet installed: `brew install rustup`, then `export PATH="$(brew --prefix rustup)/bin:$PATH"` — or use the official installer at <https://rustup.rs>.
+4. Install the tested toolchain: `rustup toolchain install 1.100.0 --profile minimal`.
+5. Verify with `rustc --version`.
+
+Then clone and run the race demo:
 
 ```sh
 git clone https://github.com/ashyh123/gpui-pilot.git
@@ -30,7 +36,7 @@ cd gpui-pilot
 ./scripts/demo-race.sh
 ```
 
-The first run downloads dependencies, verifies the GPUI 0.3.0 archive, and applies the [small patch](patches/gpui-0.3.0.patch) inside `target/`. It leaves your Cargo registry and other checkouts untouched.
+The first run downloads dependencies and verifies the GPUI 0.3.0 archive. The GPUI patch ([`patches/gpui-0.3.0.patch`](patches/gpui-0.3.0.patch)) is applied to a copy inside `target/`; your Cargo registry sources and other checkouts are never modified (Cargo still downloads dependencies into its normal cache as usual).
 
 > Act 1 posts a real macOS mouse click and moves your pointer. **Depending on your setup, macOS may require** Accessibility permission for your terminal (System Settings › Privacy & Security › Accessibility); if Act 1 fails with a permission error, grant it or run `--act2-only`. Pilot's own actions go through GPUI and need no extra permission.
 
@@ -42,7 +48,7 @@ The first run downloads dependencies, verifies the GPUI 0.3.0 archive, and appli
 | `./scripts/demo.sh --kit` | Run the same 8 checks with a GPUI Kit 1.0 button and application root. |
 | `./scripts/demo.sh --kit --watch` | Interact with the GPUI Kit 1.0 demo while recording. |
 
-Open the printed `timeline.html` path to filter events, inspect diffs, and review captured PNGs.
+Open the printed `timeline.html` path to filter events and inspect diffs. PNG screenshots, `report.md`, `steps.json`, and `timeline.*` all live in the same printed `Artifacts:` directory (and `report.md` links captured PNGs).
 
 ![Pilot records a click on inc-btn, changes to dec-btn and count-label, then focus moving to new-task-input](docs/timeline.png)
 

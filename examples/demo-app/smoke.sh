@@ -204,3 +204,7 @@ print(f"  verified: {len(events)} events, {len(inputs)} primary-window inputs")
 PYTEST
 echo "[smoke] PASS"
 echo "Timeline: $OUT_DIR/timeline.html"
+if [[ -f "$OUT_DIR/report.md" ]]; then
+  echo "Report:   $OUT_DIR/report.md"
+fi
+echo "Artifacts: $OUT_DIR/"

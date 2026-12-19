@@ -125,3 +125,20 @@
 | **F3** | **Fixed** | `report.md` 将已预期并成功重试恢复的 `stale_ref` 拒绝标为 `Result: FAILED`，与最终通过结论矛盾 | [PR #18](https://github.com/ashyh123/gpui-pilot/pull/18) | `d29661f` |
 | **F4** | **Fixed** | `timeline.html` / `timeline.md` 未定义 `+`、`−`、`~` 及 `after #N` 图例 | [PR #17](https://github.com/ashyh123/gpui-pilot/pull/17) | `a03ee73` |
 | **F5** | **Fixed** | README 中辅助功能权限提示过于绝对，且 `scripts/naive_click.py` 缺少待授权终端/应用名提示；改为条件式说明并补充终端名称 | [PR #16](https://github.com/ashyh123/gpui-pilot/pull/16) | `fb9cef4` |
+
+---
+
+## Field trial #2（Devin SWE-2.1，macOS VM，复测）
+
+2026-12-19 在 Devin 云端 macOS VM（macOS 26.6.2，arm64，Apple M4 Pro 虚拟化，具备 GUI 会话）上基于 `dc4888a`（PRs #16–#22 合并后）执行的无协助 Agent 复测（原始记录见 [field-trial-2-devin-macos.md](field-trial-2-devin-macos.md)）。本次为 Agent 复测，**不替代外部真人盲测**。
+
+- **F1–F5 复测结果**：在 `dc4888a` 上 **F1–F5 全部验证 PASS**——按 README 提示完成环境准备后，无需任何未文档化的绕过，`./scripts/demo-race.sh --act2-only`（53.82 s，含首次构建）、`./scripts/demo.sh`（6.14 s）和完整 `./scripts/demo-race.sh`（5.70 s）均退出 0 并输出 PASS；`report.md` 正确输出 `Result: PASSED (1 stale action(s) refused and recovered)`；`timeline.html` 与 `timeline.md` 均包含图例及 `REJECTED (stale_ref)` 记录。
+- **权限恢复路径未复测**：本 VM 上第一幕未触发辅助功能（Accessibility）权限错误（直接命中 `delete-all-btn -> Tasks: 0`），因此未复测权限授权与恢复路径。
+- **环境前提说明（Caveat）**：该 VM 已预装 Homebrew `rustup` 与 `python@3.12`（尽管 `rustc`/`cargo` 不在初始 `PATH` 中），因此**在完全干净的 Mac 上从零安装 `rustup` 的流程尚未验证**。
+
+本轮（`docs/v0.1.0-polish`）针对复测反馈的 4 项文案与输出打磨：
+
+1. **rustup 安装步骤与前提拆解**：在 `README.md` 与 `docs/zh-CN.md` 中将长句前置条件拆为编号步骤，补齐 `brew install rustup` + `PATH` 导出或 <https://rustup.rs> 官方安装入口，并显式列出 `rustup toolchain install 1.100.0 --profile minimal` 与 `rustc --version`。
+2. **Python 自动探测说明**：明确安装 `brew install python@3.12` 后 `python3` 仍可能打印系统 3.9（属正常现象），脚本会自动查找 `python3.12` / `python3.11`，也支持 `PYTHON=/path/to/python3.12`。
+3. **Cargo registry 措辞修正**：准确说明补丁只应用于 `target/` 下的副本，Cargo registry 源码与其他仓库不会被修改（Cargo 仍照常下载依赖到默认缓存目录）。
+4. **PNG / `report.md` / `Artifacts:` 说明与路径打印**：不再表述为在 `timeline.html` 内查看 PNG，改为明确 PNG、`report.md`、`steps.json` 与 `timeline.*` 均位于同一输出目录（`report.md` 链接已捕获 PNG），并在 `scripts/demo-race.sh` 与 `examples/demo-app/smoke.sh` 末尾打印 `Report:`（若存在）与 `Artifacts:` 目录路径。
