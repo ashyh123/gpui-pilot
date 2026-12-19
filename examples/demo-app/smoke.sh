@@ -24,12 +24,18 @@ SOCK="$TMP_DIR/demo.sock"
 DEMO_PID=""
 FOLLOW_PID=""
 cleanup() {
+  local rc=$?
   for pid in "$FOLLOW_PID" "$DEMO_PID"; do
     if [[ -n "$pid" ]]; then
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
+  if [[ "$rc" -ne 0 && -s "$TMP_DIR/demo.log" ]]; then
+    cp "$TMP_DIR/demo.log" "$OUT_DIR/demo.log" 2>/dev/null || true
+    echo "--- demo.log ---" >&2
+    cat "$TMP_DIR/demo.log" >&2 || true
+  fi
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
