@@ -22,7 +22,7 @@ Bring your own CLI, Rust test harness, or MCP client. Pilot runs locally with no
 
 ## Quickstart
 
-On an unlocked Mac with Command Line Tools, Git, Python 3, curl, and Rust 1.100.0 or newer (`rustup toolchain install 1.100.0 --profile minimal`):
+On an unlocked Mac with Command Line Tools, Git, **Python 3.11+** (macOS system Python 3.9 is too old — run `brew install python@3.12`), curl, and Rust 1.100.0 or newer (`rustup toolchain install 1.100.0 --profile minimal`; verify with `rustc --version`, and for Homebrew rustup run `export PATH="$(brew --prefix rustup)/bin:$PATH"`):
 
 ```sh
 git clone https://github.com/ashyh123/gpui-pilot.git

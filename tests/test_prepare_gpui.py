@@ -34,6 +34,27 @@ def run_prepare(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+class PrepareGpuiPythonVersionTests(unittest.TestCase):
+    def test_rejects_python_older_than_3_11_without_traceback(self) -> None:
+        snippet = (
+            "import runpy, sys\n"
+            "sys.version_info = (3, 9, 6, 'final', 0)\n"
+            "sys.version = '3.9.6 (default)'\n"
+            f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", snippet],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Python 3.11+", res.stderr)
+        self.assertIn("3.9.6", res.stderr)
+        self.assertNotIn("Traceback", res.stderr)
+
+
 class PrepareGpuiPathValidationTests(unittest.TestCase):
     def test_rejects_archive_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

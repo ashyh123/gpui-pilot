@@ -20,7 +20,7 @@
 
 ## 快速开始
 
-在已解锁的 Mac 上准备好命令行开发工具、Git、Python 3、curl 和 Rust 1.100.0 或更新版本（可使用 `rustup toolchain install 1.100.0 --profile minimal` 单独安装）：
+在已解锁的 Mac 上准备好命令行开发工具、Git、**Python 3.11+**（macOS 自带的 Python 3.9 版本过低，请运行 `brew install python@3.12`）、curl 和 Rust 1.100.0 或更新版本（可使用 `rustup toolchain install 1.100.0 --profile minimal` 单独安装；完成后用 `rustc --version` 验证，若通过 Homebrew 安装 rustup 还需运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`）：
 
 ```sh
 git clone https://github.com/ashyh123/gpui-pilot.git

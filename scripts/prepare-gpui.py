@@ -9,6 +9,13 @@ import re
 import shutil
 import subprocess
 import sys
+
+if sys.version_info < (3, 11):
+    sys.exit(
+        f"prepare-gpui.py needs Python 3.11+ (running {sys.version.split()[0]}). "
+        "Install python@3.12 or set PYTHON=/path/to/python3.12."
+    )
+
 import tempfile
 import tomllib
 
