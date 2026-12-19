@@ -1033,10 +1033,18 @@ impl Session {
     }
 }
 
+enum SocketTarget {
+    Fixed(PathBuf),
+    Auto {
+        app: Option<String>,
+        pid: Option<u32>,
+    },
+}
+
 /// Lazily connects a `Session` on the first request and reconnects the transport after a
 /// transport error while preserving review state (`trace`, `notes`, `out_dir`, step numbering).
 pub struct LazySession {
-    socket: PathBuf,
+    target: SocketTarget,
     method: String,
     out_dir: PathBuf,
     session: Option<Session>,
@@ -1045,26 +1053,59 @@ pub struct LazySession {
 impl LazySession {
     pub fn new(socket: PathBuf, method: impl Into<String>, out_dir: PathBuf) -> Self {
         Self {
-            socket,
+            target: SocketTarget::Fixed(socket),
             method: method.into(),
             out_dir,
             session: None,
         }
     }
 
+    pub fn new_auto(
+        app: Option<String>,
+        pid: Option<u32>,
+        method: impl Into<String>,
+        out_dir: PathBuf,
+    ) -> Self {
+        Self {
+            target: SocketTarget::Auto { app, pid },
+            method: method.into(),
+            out_dir,
+            session: None,
+        }
+    }
+
+    fn connect_client(&self) -> Result<SocketClient, PilotError> {
+        let socket = match &self.target {
+            SocketTarget::Fixed(path) => path.clone(),
+            SocketTarget::Auto { app, pid } => {
+                crate::discovery::resolve_instance(app.as_deref(), *pid)?.socket
+            }
+        };
+        let mut client = SocketClient::connect(&socket, self.method.clone())?;
+        client.hello()?;
+        Ok(client)
+    }
+
     pub fn request(&mut self, command: Value) -> Value {
-        if self.session.is_none() {
-            let mut client = match SocketClient::connect(&self.socket, self.method.clone()) {
+        let needs_connect = self.session.is_none()
+            || matches!(&self.target, SocketTarget::Auto { .. })
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(Session::transport_broken);
+        if needs_connect {
+            let client = match self.connect_client() {
                 Ok(c) => c,
                 Err(err) => return Value::Object(error_map(&err)),
             };
-            if let Err(err) = client.hello() {
-                return Value::Object(error_map(&err));
+            if let Some(session) = self.session.as_mut() {
+                session.replace_client(client);
+            } else {
+                self.session = match Session::new(client, self.out_dir.clone()) {
+                    Ok(session) => Some(session),
+                    Err(err) => return Value::Object(error_map(&err)),
+                };
             }
-            self.session = match Session::new(client, self.out_dir.clone()) {
-                Ok(session) => Some(session),
-                Err(err) => return Value::Object(error_map(&err)),
-            };
         }
         self.session.as_mut().unwrap().request(command)
     }

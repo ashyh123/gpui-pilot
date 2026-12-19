@@ -1,6 +1,7 @@
 //! Native CLI and stdio MCP server for `gpui-pilot`.
 
 use gpui_pilot::client::{LazySession, Session, SocketClient};
+use gpui_pilot::discovery::{self, InstanceRecord};
 use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
 use gpui_pilot::protocol::{code, PilotError};
@@ -19,6 +20,7 @@ const DEFAULT_OUT_DIR: &str = "target/gpui-pilot";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Subcommand {
+    Ps,
     Shell,
     Mcp,
     Doctor,
@@ -39,6 +41,7 @@ enum Subcommand {
 impl Subcommand {
     fn from_name(name: &str) -> Option<Self> {
         match name {
+            "ps" => Some(Self::Ps),
             "shell" => Some(Self::Shell),
             "mcp" => Some(Self::Mcp),
             "doctor" => Some(Self::Doctor),
@@ -60,6 +63,7 @@ impl Subcommand {
 
     fn as_str(self) -> &'static str {
         match self {
+            Self::Ps => "ps",
             Self::Shell => "shell",
             Self::Mcp => "mcp",
             Self::Doctor => "doctor",
@@ -176,6 +180,8 @@ struct Config {
     subcommand: Subcommand,
     explicit_subcommand: bool,
     socket: Option<PathBuf>,
+    app: Option<String>,
+    pid: Option<u32>,
     method: String,
     out_dir: PathBuf,
     window: Option<u64>,
@@ -203,7 +209,9 @@ USAGE:
 
 GLOBAL OPTIONS:
     --socket <path>     Unix socket exposed by the target GPUI app
-                        (env: GPUI_PILOT_SOCKET)
+                        (optional when a single app is running; env: GPUI_PILOT_SOCKET)
+    --app <name>        Select discovered instance matching app name
+    --pid <pid>         Select discovered instance matching process id
     --method <name>     JSON-RPC method name (default: {DEFAULT_METHOD})
                         (env: GPUI_PILOT_METHOD)
     --out <dir>         Output directory for report.md, steps.json, and PNGs
@@ -217,6 +225,7 @@ GLOBAL OPTIONS:
     -h, --help          Show help (use `<subcommand> --help` for details)
 
 SUBCOMMANDS:
+    ps                  List running discoverable gpui-pilot instances
     doctor              Verify socket connectivity, hello handshake, and windows
     windows             List open inspectable windows
     snapshot            Print the settled accessibility tree (no screenshot)
@@ -259,6 +268,18 @@ SELECTOR OPTIONS:
 
 fn print_subcommand_help(sub: Subcommand) {
     let text = match sub {
+        Subcommand::Ps => {
+            "\
+USAGE: gpui-pilot ps [--json] [--app <name>] [--pid <pid>]
+
+List running discoverable gpui-pilot instances in the private per-user registry
+directory (GPUI_PILOT_REGISTRY_DIR or <tmp>/gpui-pilot-<uid>). Dead or stale
+entries owned by the current user are cleaned up automatically.
+
+EXAMPLE:
+    gpui-pilot ps
+    gpui-pilot ps --json --app my-app"
+        }
         Subcommand::Doctor => {
             "\
 USAGE: gpui-pilot doctor [GLOBAL OPTIONS]
@@ -480,7 +501,11 @@ fn parse_f32(flag: &str, value: &str) -> Result<f32, String> {
 
 fn parse_args() -> Result<Config, String> {
     let env_socket = env::var_os("GPUI_PILOT_SOCKET")
-        .filter(|v| !v.is_empty())
+        .filter(|v| {
+            let text = v.to_string_lossy();
+            let trimmed = text.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")
+        })
         .map(PathBuf::from);
     let env_method = env::var("GPUI_PILOT_METHOD")
         .ok()
@@ -496,6 +521,8 @@ fn parse_args() -> Result<Config, String> {
         subcommand: Subcommand::Shell,
         explicit_subcommand: false,
         socket: env_socket,
+        app: None,
+        pid: None,
         method: env_method,
         out_dir: env_out,
         window: None,
@@ -535,6 +562,18 @@ fn parse_args() -> Result<Config, String> {
             "--socket" => {
                 let val = args.next().ok_or("missing value for --socket")?;
                 cfg.socket = Some(PathBuf::from(val));
+            }
+            "--app" => {
+                cfg.app = Some(args.next().ok_or("missing value for --app")?);
+            }
+            "--pid" => {
+                let val = args.next().ok_or("missing value for --pid")?;
+                let pid = val
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|p| *p > 0)
+                    .ok_or_else(|| format!("invalid pid '{val}' for --pid"))?;
+                cfg.pid = Some(pid);
             }
             "--method" => {
                 cfg.method = args.next().ok_or("missing value for --method")?;
@@ -719,8 +758,7 @@ fn open_session(cfg: &Config, socket: &Path) -> Result<Session, String> {
     Ok(session)
 }
 
-fn run_mcp(socket: PathBuf, method: String, out_dir: PathBuf) -> ExitCode {
-    let mut lazy = LazySession::new(socket, method, out_dir);
+fn run_mcp(mut lazy: LazySession) -> ExitCode {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -800,6 +838,72 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
     emit_json(&json!({ "report": session.report_path().display().to_string() }));
     if failed {
         return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+fn format_instances_table(instances: &[InstanceRecord]) -> String {
+    if instances.is_empty() {
+        return "No running gpui-pilot instances found.\n\
+                hint: start the target GPUI app in a debug build with `--features pilot` and set \
+                GPUI_PILOT=1 (or GPUI_PILOT_SOCKET=auto / /path/to/app.sock)."
+            .to_owned();
+    }
+
+    let rows: Vec<[String; 4]> = instances
+        .iter()
+        .map(|rec| {
+            [
+                rec.pid.to_string(),
+                rec.app.clone(),
+                rec.method.clone(),
+                rec.socket.display().to_string(),
+            ]
+        })
+        .collect();
+    let headers = ["PID", "APP", "METHOD", "SOCKET"];
+    let mut widths = [headers[0].len(), headers[1].len(), headers[2].len()];
+    for row in &rows {
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = (*w).max(row[i].len());
+        }
+    }
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    lines.push(format!(
+        "{:<w0$}  {:<w1$}  {:<w2$}  {}",
+        headers[0],
+        headers[1],
+        headers[2],
+        headers[3],
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+    ));
+    for row in &rows {
+        lines.push(format!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {}",
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+        ));
+    }
+    lines.join("\n")
+}
+
+fn run_ps(cfg: &Config) -> ExitCode {
+    let instances = discovery::filter_instances(
+        discovery::discover_instances(),
+        cfg.app.as_deref(),
+        cfg.pid,
+    );
+    if cfg.json_output {
+        emit_json(&json!({ "ok": true, "instances": instances }));
+    } else {
+        println!("{}", format_instances_table(&instances));
     }
     ExitCode::SUCCESS
 }
@@ -1364,6 +1468,7 @@ fn with_ok(value: Value) -> Value {
 
 fn run_subcommand(cfg: &Config, mut session: Session) -> ExitCode {
     let result: Result<Value, String> = match cfg.subcommand {
+        Subcommand::Ps => unreachable!("ps handled before opening session"),
         Subcommand::Shell => return run_shell(session, cfg.batch),
         Subcommand::Mcp => unreachable!("mcp handled before opening session"),
         Subcommand::Doctor => unreachable!("doctor handled before opening session"),
@@ -1526,7 +1631,7 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
                 .map_or(0, Vec::len);
             println!("ok: state '{}' matched {count} node(s)", cfg.state);
         }
-        Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
+        Subcommand::Ps | Subcommand::Shell | Subcommand::Mcp | Subcommand::Doctor => {}
     }
 }
 
@@ -1571,14 +1676,25 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let Some(socket) = cfg.socket.clone() else {
-        emit_error(
-            cfg.json_output,
-            "--socket <path> or GPUI_PILOT_SOCKET is required (try --help)\n\
-             hint: start the target GPUI app in a debug build with `--features pilot` and set:\n  \
-             export GPUI_PILOT_SOCKET=/path/to/app.sock",
-        );
-        return ExitCode::from(2);
+    if cfg.subcommand == Subcommand::Ps {
+        return run_ps(&cfg);
+    }
+    if cfg.subcommand == Subcommand::Mcp && !cfg.follow {
+        let lazy = match cfg.socket.clone() {
+            Some(socket) => LazySession::new(socket, cfg.method, cfg.out_dir),
+            None => LazySession::new_auto(cfg.app, cfg.pid, cfg.method, cfg.out_dir),
+        };
+        return run_mcp(lazy);
+    }
+    let socket = match cfg.socket.clone() {
+        Some(socket) => socket,
+        None => match discovery::resolve_instance(cfg.app.as_deref(), cfg.pid) {
+            Ok(rec) => rec.socket,
+            Err(err) => {
+                emit_error(cfg.json_output, &err.to_string());
+                return ExitCode::from(1);
+            }
+        },
     };
 
     if cfg.follow {
@@ -1600,7 +1716,7 @@ fn main() -> ExitCode {
         };
     }
     if cfg.subcommand == Subcommand::Mcp {
-        return run_mcp(socket, cfg.method, cfg.out_dir);
+        unreachable!("mcp handled before socket resolution");
     }
     if cfg.subcommand == Subcommand::Doctor {
         return run_doctor(&cfg, &socket);

@@ -466,9 +466,10 @@ fn spawn_mock_host_with_nodes(socket_path: PathBuf, nodes: Value) -> UnixRpcServ
 fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
     let dir = TempDir::new("gp-cli-sock-diag");
 
-    // 1. Missing --socket and GPUI_PILOT_SOCKET
+    // 1. Missing --socket and GPUI_PILOT_SOCKET (with isolated empty registry)
     let no_sock = Command::new(BIN)
         .args(["doctor"])
+        .env("GPUI_PILOT_REGISTRY_DIR", dir.path().join("empty-reg"))
         .env_remove("GPUI_PILOT_SOCKET")
         .output()
         .expect("run doctor without socket");

@@ -42,9 +42,16 @@ impl ServerConfig {
     }
 }
 
+fn is_truthy(value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+}
+
 /// Parse Pilot server configuration from environment-like values.
 ///
 /// Returns `None` when `socket` is `None` or empty/whitespace-only.
+/// When `socket` is `"auto"` (ASCII case-insensitive), allocates a private socket path
+/// under [`crate::discovery::registry_dir()`] via [`crate::discovery::default_auto_socket_path`].
 /// Non-empty `method` overrides [`ServerConfig::method`].
 /// `background` values of `"1"` or ASCII case-insensitive `"true"` enable background mode.
 #[doc(hidden)]
@@ -54,29 +61,42 @@ pub fn env_server_config(
     background: Option<String>,
 ) -> Option<(ServerConfig, bool)> {
     let socket = socket?;
-    if socket.to_string_lossy().trim().is_empty() {
+    let socket_text = socket.to_string_lossy();
+    let trimmed = socket_text.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let mut config = ServerConfig::new(PathBuf::from(socket));
+    let socket_path = if trimmed.eq_ignore_ascii_case("auto") {
+        let app_name = crate::discovery::current_app_name();
+        crate::discovery::default_auto_socket_path(&app_name).ok()?
+    } else {
+        PathBuf::from(socket)
+    };
+    let mut config = ServerConfig::new(socket_path);
     if let Some(method) = method {
         if !method.is_empty() {
             config = config.method(method);
         }
     }
-    let bg = background
-        .as_deref()
-        .map(|v| {
-            let trimmed = v.trim();
-            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
-        })
-        .unwrap_or(false);
+    let bg = background.as_deref().map(is_truthy).unwrap_or(false);
     Some((config, bg))
 }
 
 #[cfg_attr(not(all(target_os = "macos", feature = "gpui")), allow(dead_code))]
 fn env_server_config_from_env() -> Option<(ServerConfig, bool)> {
+    let mut socket = std::env::var_os("GPUI_PILOT_SOCKET");
+    let has_explicit_socket = socket
+        .as_ref()
+        .is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    if !has_explicit_socket
+        && std::env::var("GPUI_PILOT")
+            .ok()
+            .is_some_and(|v| is_truthy(&v))
+    {
+        socket = Some(std::ffi::OsString::from("auto"));
+    }
     env_server_config(
-        std::env::var_os("GPUI_PILOT_SOCKET"),
+        socket,
         std::env::var("GPUI_PILOT_METHOD").ok(),
         std::env::var("GPUI_PILOT_BACKGROUND").ok(),
     )
@@ -318,6 +338,7 @@ pub struct UnixRpcServer {
     socket_identity: (u64, u64),
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    _registration: Option<crate::discovery::RegistrationGuard>,
 }
 
 impl UnixRpcServer {
@@ -357,6 +378,8 @@ impl UnixRpcServer {
         let shutdown_bg = Arc::clone(&shutdown);
         let config_arc = Arc::new(config);
         let socket_path = config_arc.socket_path.clone();
+        let registration =
+            crate::discovery::register_instance(&socket_path, &config_arc.method, None).ok();
         let handler_arc = Arc::new(handler);
 
         let accept_thread = thread::Builder::new()
@@ -405,6 +428,7 @@ impl UnixRpcServer {
             socket_identity,
             shutdown,
             accept_thread: Some(accept_thread),
+            _registration: registration,
         })
     }
 
@@ -415,6 +439,7 @@ impl UnixRpcServer {
     /// Stop accepting new connections, join the accept thread, and remove the socket file.
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        self._registration.take();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
             let _ = remove_socket(&self.socket_path, self.socket_identity);
