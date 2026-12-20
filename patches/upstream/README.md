@@ -211,8 +211,8 @@ fn dispatch_text_input_commits_utf8_to_active_input_handler(cx: &mut TestAppCont
 
 ## Next Candidate: Upstream PR #2
 
-**`Window::with_a11y_snapshot` / local A11y frame inspection** (Hooks 2 + 3 in [`../../docs/patch-inventory.md`](../../docs/patch-inventory.md)):
+See [`PR-2-local-a11y-inspection.md`](./PR-2-local-a11y-inspection.md) and [`0002-local-a11y-frame-inspection.patch`](./0002-local-a11y-frame-inspection.patch) for the complete kit (Hooks 2 + 3 in [`../../docs/patch-inventory.md`](../../docs/patch-inventory.md)):
 
-- **Scope**: `src/window.rs`, `src/window/a11y.rs`, `src/window/a11y/debug.rs`, and 2 lines in `src/view.rs`.
+- **Scope**: `src/view.rs`, `src/window.rs`, `src/window/a11y.rs`, and `src/window/a11y/debug.rs` (`47 insertions(+), 5 deletions(-)`).
 - **Goal**: Let callers build and read the latest AccessKit `TreeUpdate`, actual GPUI focused `NodeId`, and monotonic frame number locally without activating the OS assistive-technology adapter (e.g. macOS VoiceOver/AX) and without reading stale cached view layout/paint.
 - **Disabled-path overhead**: One `bool` (`inspecting`) on `A11y`, defaulting to `false`; no change to normal rendering or platform AX behavior when inactive.
