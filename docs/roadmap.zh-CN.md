@@ -14,7 +14,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 ## 已有验证
 
-在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）与 `markverse-app/markverse` 的试用并记录在[发布问题追踪](release-issues.md)，其中 `markverse-app/markverse` 的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)（达成采用验收标准（1））；外部独立复现与后续改动中的持续复用仍有待验证。
+在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）、`markverse-app/markverse` 与纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`，2 次 clean-launch，无 `gpui-kit` / `gpui-component`）的试用并记录在[发布问题追踪](release-issues.md)，其中 `markverse-app/markverse` 的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)（达成采用验收标准（1））；外部独立复现与后续改动中的持续复用仍有待验证。
 
 ## 第一阶段　先让极薄底座完全可信
 
@@ -30,7 +30,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - [x] 升级定位歧义报错（`Expected one visible target, found N`），列出候选控件详情与 `within` 消歧建议，让 Agent 单轮自纠错。
 - [x] 通过本地私有实例自动发现与重编译/重启无感续连（`LazySession`），消灭手工复制 `GPUI_PILOT_SOCKET`。
 - [x] 交付开箱即用的 IDE / Coding Agent `.mcp.json` 模板（[docs/ide-mcp.md](ide-mcp.md)）与精悍的官方 Agent Skill（[skills/gpui-pilot/SKILL.md](../skills/gpui-pilot/SKILL.md)），覆盖自动接入、编译重启验证闭环、基于极薄原语的焦点/无障碍/窄窗走查及已知失败防误报校验。
-- [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用；`zedis` 弹窗焦点四象限对照已完成，见 [zedis 焦点验证报告](zedis-focus-verification.md)；2 次 Agent 实测通过（[#1](field-trial-1-devin-macos.md) 发现 F1–F5，[#2](field-trial-2-devin-macos.md) 验证修复）；外部真人盲测待完成），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
+- [ ] 在外部应用上完成首次盲测与真实 Coding Agent 闭环试用（至少包含 1 个不使用 GPUI Kit 的原生 GPUI 应用——已完成纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`）的 2 次 clean-launch 试用，见[发布问题追踪](release-issues.md)；`zedis` 弹窗焦点四象限对照已完成，见 [zedis 焦点验证报告](zedis-focus-verification.md)；2 次 Agent 实测通过（[#1](field-trial-1-devin-macos.md) 发现 F1–F5，[#2](field-trial-2-devin-macos.md) 验证修复）；外部真人盲测待完成），记录动手时间、构建等待、重试次数及后续界面改动中的再次使用情况。
 
 ## 第三阶段　持续减薄 GPUI 补丁与接入摩擦
 
