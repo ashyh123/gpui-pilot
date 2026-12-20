@@ -14,7 +14,7 @@ Keep the native base strictly limited to five atomic primitives: **Observe**, **
 
 ## Starting point
 
-At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) and [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently, while the native host still uses a [GPUI patch](patches/gpui-0.3.0.patch). Local trials on `vicanso/zedis` (`7a22557`) and `markverse-app/markverse` surfaced real findings and hardening items tracked in [docs/release-issues.md](docs/release-issues.md); independent external reproduction and repeat IDE/Agent use remain open.
+At [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) and [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef), the standalone GPUI 0.3.0 and GPUI Kit 1.0.0 demos each passed [eight checks](examples/demo-app/smoke.sh) on macOS. The CLI builds independently, while the native host still uses a [GPUI patch](patches/gpui-0.3.0.patch). Local trials on `vicanso/zedis` (`7a22557`) and `markverse-app/markverse` surfaced real findings and hardening items tracked in [docs/release-issues.md](docs/release-issues.md), and the Settings accessibility fix in `markverse-app/markverse` was merged in [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96) (meeting adoption criterion (1)); independent external reproduction and repeat IDE/Agent use remain open.
 
 ## 1. Make the thin base trustworthy
 

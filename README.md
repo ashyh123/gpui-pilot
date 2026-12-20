@@ -48,7 +48,7 @@ The first run downloads dependencies and verifies the GPUI 0.3.0 archive. The GP
 | `./scripts/demo.sh --kit` | Run the same 8 checks with a GPUI Kit 1.0 button and application root. |
 | `./scripts/demo.sh --kit --watch` | Interact with the GPUI Kit 1.0 demo while recording. |
 
-Open the printed `timeline.html` path to filter events and inspect diffs. PNG screenshots, `report.md`, `steps.json`, and `timeline.*` all live in the same printed `Artifacts:` directory (and `report.md` links captured PNGs).
+Open the printed `timeline.html` path to filter events and inspect diffs. In the printed `Artifacts:` directory, `./scripts/demo-race.sh` produces PNG screenshots, `report.md`, `steps.json`, and `timeline.*` (with `report.md` linking captured PNGs), while `./scripts/demo.sh` produces PNG screenshots and `timeline.*` (no `report.md` or `steps.json`).
 
 ![Pilot records a click on inc-btn, changes to dec-btn and count-label, then focus moving to new-task-input](docs/timeline.png)
 
@@ -98,6 +98,7 @@ The CLI works over Unix sockets. There is no Windows host or general desktop cap
 - **Development builds only** — `PilotServer::start_from_env` is a no-op outside debug builds.
 - **Requires a small GPUI patch** — 7 hook groups across 6 files, documented in [`docs/patch-inventory.md`](docs/patch-inventory.md).
 - **Upstream PR in progress** — the first narrow helper (`Window::dispatch_text_input`) is submitted as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (details in [`patches/upstream/README.md`](patches/upstream/README.md)).
+- **Real-world case** — Settings accessibility fixes caught and verified with Pilot in `markverse-app/markverse` were merged in [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96).
 
 ## Privacy and security
 
