@@ -183,6 +183,7 @@ struct Config {
     app: Option<String>,
     pid: Option<u32>,
     method: String,
+    method_explicit: bool,
     out_dir: PathBuf,
     window: Option<u64>,
     json_output: bool,
@@ -507,10 +508,9 @@ fn parse_args() -> Result<Config, String> {
             !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")
         })
         .map(PathBuf::from);
-    let env_method = env::var("GPUI_PILOT_METHOD")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| DEFAULT_METHOD.to_owned());
+    let env_method_raw = env::var("GPUI_PILOT_METHOD").ok().filter(|v| !v.is_empty());
+    let method_explicit = env_method_raw.is_some();
+    let env_method = env_method_raw.unwrap_or_else(|| DEFAULT_METHOD.to_owned());
     let env_out = env::var_os("GPUI_PILOT_OUT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -524,6 +524,7 @@ fn parse_args() -> Result<Config, String> {
         app: None,
         pid: None,
         method: env_method,
+        method_explicit,
         out_dir: env_out,
         window: None,
         json_output: false,
@@ -577,6 +578,7 @@ fn parse_args() -> Result<Config, String> {
             }
             "--method" => {
                 cfg.method = args.next().ok_or("missing value for --method")?;
+                cfg.method_explicit = true;
             }
             "--out" => {
                 let val = args.next().ok_or("missing value for --out")?;
@@ -1662,7 +1664,7 @@ fn main() -> ExitCode {
         println!("gpui-pilot {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    let cfg = match parse_args() {
+    let mut cfg = match parse_args() {
         Ok(c) => c,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -1690,7 +1692,12 @@ fn main() -> ExitCode {
     let socket = match cfg.socket.clone() {
         Some(socket) => socket,
         None => match discovery::resolve_instance(cfg.app.as_deref(), cfg.pid) {
-            Ok(rec) => rec.socket,
+            Ok(rec) => {
+                if !cfg.method_explicit && !rec.method.is_empty() {
+                    cfg.method = rec.method;
+                }
+                rec.socket
+            }
             Err(err) => {
                 emit_error(cfg.json_output, &err.to_string());
                 return ExitCode::from(1);

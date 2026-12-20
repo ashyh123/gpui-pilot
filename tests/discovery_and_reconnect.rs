@@ -259,11 +259,12 @@ fn cli_ps_lists_live_instances_and_doctor_connects_without_socket_flag() {
     assert_eq!(instances[0]["socket"], sock.display().to_string());
     assert_eq!(instances[0]["method"], "pilot");
 
-    // `gpui-pilot doctor --json` connects automatically without --socket.
+    // `gpui-pilot doctor --json` connects automatically without --socket or --method.
     let doc_out = Command::new(BIN)
         .args(["doctor", "--json"])
         .env("GPUI_PILOT_REGISTRY_DIR", &reg)
         .env_remove("GPUI_PILOT_SOCKET")
+        .env_remove("GPUI_PILOT_METHOD")
         .output()
         .expect("run gpui-pilot doctor --json");
     assert!(
@@ -275,8 +276,29 @@ fn cli_ps_lists_live_instances_and_doctor_connects_without_socket_flag() {
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).expect("parse doctor json");
     assert_eq!(doc_json["ok"], true);
     assert_eq!(doc_json["socket"], sock.display().to_string());
+    assert_eq!(doc_json["method"], "pilot");
     assert_eq!(doc_json["window_count"], 1);
     assert_eq!(doc_json["diagnostics_checked"], true);
+
+    // Text `gpui-pilot doctor` without --method reports the discovered method.
+    let doc_text_out = Command::new(BIN)
+        .args(["doctor"])
+        .env("GPUI_PILOT_REGISTRY_DIR", &reg)
+        .env_remove("GPUI_PILOT_SOCKET")
+        .env_remove("GPUI_PILOT_METHOD")
+        .output()
+        .expect("run gpui-pilot doctor");
+    assert!(
+        doc_text_out.status.success(),
+        "doctor text failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&doc_text_out.stdout),
+        String::from_utf8_lossy(&doc_text_out.stderr)
+    );
+    let doc_text = String::from_utf8_lossy(&doc_text_out.stdout);
+    assert!(
+        doc_text.contains("method: pilot"),
+        "expected 'method: pilot' in doctor output, got:\n{doc_text}"
+    );
 
     // Adding a second instance makes socketless doctor report candidates clearly.
     let sock2 = dir.path().join("second.sock");

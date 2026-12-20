@@ -444,7 +444,21 @@ where
         }
     };
     if matches!(op, Operation::ListWindows {}) {
-        respond(Ok(json!({ "windows": host.list_windows(cx) })));
+        let mut windows = host.list_windows(cx);
+        for info in &mut windows {
+            if info.title.is_empty() {
+                if let Some(handle) = cx
+                    .windows()
+                    .into_iter()
+                    .find(|h| h.window_id().as_u64() == info.window)
+                {
+                    if let Ok(title) = handle.update(cx, |_, window, _| window.window_title()) {
+                        info.title = title;
+                    }
+                }
+            }
+        }
+        respond(Ok(json!({ "windows": windows })));
         return;
     }
     let surface = match host.surface_for_window(target_window, cx) {
