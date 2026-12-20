@@ -237,7 +237,14 @@ impl Session {
                 self.invalidate_observation();
                 return Err(PilotError::disconnected("Missing or invalid screenshot"));
             };
-            let filename = format!("{:03}.png", self.trace.len() + 1);
+            let mut idx = self.trace.len() + 1;
+            let filename = loop {
+                let candidate = format!("{idx:03}.png");
+                if !self.out_dir.join(&candidate).exists() {
+                    break candidate;
+                }
+                idx += 1;
+            };
             let path = self.out_dir.join(&filename);
             fs::write(&path, &bytes)
                 .map_err(|e| PilotError::failed(format!("write {}: {e}", path.display())))?;
@@ -456,6 +463,13 @@ impl Session {
             {
                 return Err(PilotError::bad_request(
                     "PasswordInput text entry is blocked until secret redaction is enabled",
+                ));
+            }
+            if focused_typeable.is_empty()
+                && before.get("focus_state").and_then(Value::as_str) == Some("non_a11y_handle")
+            {
+                return Err(PilotError::bad_request(
+                    "No focused accessibility text input found (focus_state: non_a11y_handle). The focused GPUI control has no AccessKit role (e.g. TextInput); add .role(Role::TextInput) / .aria_label(...) or use `press <key>` to send keystrokes directly.",
                 ));
             }
             focused_typeable

@@ -320,3 +320,80 @@ fn cli_doctor_treats_multiline_text_input_as_interactive_control() {
         "expected duplicate interactive ID warning for MultilineTextInput, got: {parsed}"
     );
 }
+
+#[test]
+fn type_without_selector_reports_non_a11y_handle_actionably() {
+    let dir = TempDir::new("gp-non-a11y-type");
+    let socket = dir.path().join("pilot.sock");
+    let out_dir = dir.path().join("out");
+    let dispatched = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let dispatched_bg = Arc::clone(&dispatched);
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(socket.clone()), move |params, respond| {
+        let op = match validate_ui_operation(&params) {
+            Ok(op) => op,
+            Err(err) => {
+                respond(Err(err));
+                return;
+            }
+        };
+        match op {
+            Operation::ListWindows {} => {
+                respond(Ok(json!({
+                    "windows": [
+                        { "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }
+                    ]
+                })));
+            }
+            Operation::Observe { .. } => {
+                let win_id = params.get("window").and_then(Value::as_u64).unwrap_or(100);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": win_id,
+                    "surface": win_id,
+                    "frame": 1,
+                    "layer": "primary",
+                    "focus": "non-a11y",
+                    "focus_state": "non_a11y_handle",
+                    "state": {},
+                    "nodes": [
+                        {
+                            "key": "window",
+                            "id": "window",
+                            "role": "Window",
+                            "name": "Main",
+                            "bounds": [0, 0, 800, 600],
+                            "token": "t-win",
+                            "children": []
+                        }
+                    ]
+                })));
+            }
+            _ => {
+                dispatched_bg.lock().unwrap().push(params);
+                respond(Ok(json!({ "dispatched": true, "frame": 1 })));
+            }
+        }
+    })
+    .expect("bind non_a11y_handle mock host");
+
+    let client = SocketClient::connect(&socket, "pilot").expect("connect");
+    let mut session = Session::new(client, out_dir).expect("connect session");
+    session.snapshot().expect("initial snapshot");
+
+    let mut args = Map::new();
+    args.insert("text".to_owned(), json!("hello"));
+    let err = session
+        .action("type", args)
+        .expect_err("selectorless type on non_a11y_handle should fail");
+    assert_eq!(err.code, "bad_request");
+    assert!(
+        err.message.contains("non_a11y_handle") && err.message.contains("press"),
+        "unexpected error message: {}",
+        err.message
+    );
+    assert!(
+        dispatched.lock().unwrap().is_empty(),
+        "rejected non_a11y_handle type must not dispatch to host"
+    );
+}
