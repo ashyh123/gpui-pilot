@@ -72,6 +72,7 @@ Use Rust 1.100.0 or newer. When the app already pins a different GPUI version, a
 - **Unused Cargo patch**: Run `python3 ../gpui-pilot/scripts/prepare-gpui.py --check . --config "$PILOT_CONFIG" --features pilot` (requires Python 3.11+; invokes `cargo tree` to verify the patched path is active and flags duplicate versions, `git+` sources, or unpatched crates.io `gpui v0.3.0`). Pass `--no-cargo-tree` to run only static `Cargo.toml`/`Cargo.lock` checks.
 - **Missing or unstable control IDs**: Add `.id("...")` (alongside `.role(...)` / `.aria_label(...)`) on interactive elements so `snapshot` and `click` targets stay stable across renders.
 - **macOS Rust 1.100.0 `rust-objcopy` / `libLLVM.dylib` warning**: Set `CARGO_PROFILE_DEV_STRIP=none` (or `CARGO_PROFILE_RELEASE_STRIP=none` for release builds) if Cargo emits a `rust-objcopy` `libLLVM.dylib` warning during build or test stripping.
+- **`E0499` double mutable borrow of `cx` in `Application::run`**: Bind `let pilot = PilotServer::start_from_env(cx)...;` to a local variable before passing it into `cx.set_global(...)` rather than calling it inline.
 
 In another terminal, run `gpui-pilot doctor` and `gpui-pilot snapshot` (when using `GPUI_PILOT_SOCKET` instead of `GPUI_PILOT=1`, export the printed path first). Use `gpui-pilot --follow --out ./run-01` on its own connection. A separate CLI or MCP client can drive the same app while the subscription is active.
 

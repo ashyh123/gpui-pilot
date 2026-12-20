@@ -17,6 +17,8 @@
 | **BUG-07** | `Medium` | Pilot 识别限制 | **Fixed** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 新增 `Window::ui_review_handles_pointer` 并在 `src/engine.rs` 结合指针监听与 AccessKit 语义判定 `clickable` / `disabled` |
 | **BUG-08** | `Low` | 文档准确性 | **Fixed (v0.1.1)** | README 称 PNG、`report.md`、`steps.json` 都在同一 `Artifacts:` 目录，但 `./scripts/demo.sh` 只产出 PNG 与 `timeline.*` | 已在 `README.md` 与 `docs/zh-CN.md` 按 `./scripts/demo-race.sh` 与 `./scripts/demo.sh` 区分产物说明 |
 | **BUG-09** | `Low` | 报告措辞 | **Fixed (v0.1.1)** | 拒绝后已恢复的会话结论为 `PASSED (… refused and recovered)`，但截图说明仍写 `captured after failure` | 已在 `src/client.rs` 对 `stale_ref` 拒绝改用 `captured after refused action (stale_ref)` 措辞，并在 `tests/cli_integration.rs` 补充回归测试 |
+| **BUG-10** | `Medium` | 纯 GPUI 输入 | **Open (v0.1.2)** | 无选择器 `type <text>` 在焦点落在非无障碍 GPUI `FocusHandle`（`focus_state: "non_a11y_handle"`）时报错 `Expected one visible target, found 0`，而 `press <char>` 可直接输入 | 在无选择器 `type` 路径下支持直接派发至已聚焦的非无障碍 `FocusHandle` 或提供明确回退提示 |
+| **BUG-11** | `Low` | CLI 体验与诊断 | **Open (v0.1.2)** | `kuana-editor` 实测发现 6 项 CLI 体验与诊断摩擦（`windows` 空标题、`screenshot` 覆写、`resize` 未钳制最小尺寸、`doctor`/`ps` 方法名不一致、workspace lint 告警、残留 socket 文件） | 逐项收敛标题透出、截图命名、`window_min_size` 校验、方法名统一、`[lints]` 继承与进程退出清理 |
 
 ---
 
@@ -75,6 +77,22 @@
 - **现象**：F3（PR #18）之后，拒绝后已恢复的会话结论为 `Result: PASSED (1 stale action(s) refused and recovered)`，但同一份报告里的截图说明仍是 `![Step 2 (captured after failure on window …)](002.png)`，读者会以为有一步失败了。
 - **修复**：在 `src/client.rs` 生成 `post_error` 截图说明时区分 `is_refused_stale(s)` 拒绝与真实失败，前者输出 `Step {step} (captured after refused action (stale_ref) on window {win})`，后者保留 `captured after failure on window {win}`；并在 `tests/cli_integration.rs` 中补充回归断言。
 
+### BUG-10（`Medium` | 纯 GPUI 输入 — Open，v0.1.2）
+
+- **来源**：`berkayakin/kuana-editor`（`220ad247`，纯 GPUI `0.3.0`，无 `gpui-kit` / `gpui-component`）2 次独立 clean-launch 实测。
+- **现象**：当输入框视觉上已聚焦（如 Go to File 弹层 `cmd-p` 与编辑器查找栏 `cmd-f`），但应用缺少 AccessKit 标注导致 `snapshot` 仅返回 `Window#window`（`focus_state: "non_a11y_handle"`）时，无选择器 `type <text>` 报错 `Expected one visible target, found 0`；而逐字符 `press <char>` 可直接输入。
+- **修复方向**：在 v0.1.2 中为无选择器 `type` 评估针对非无障碍 GPUI `FocusHandle` 的直接文本派发能力，或明确给出回退至 `press <char>` 的错误提示。
+
+### BUG-11（`Low` | CLI 体验与诊断 — Open，v0.1.2）
+
+- **来源**：同上，`berkayakin/kuana-editor` 实测过程中记录的 6 项摩擦点：
+  1. `windows` 对所有窗口返回 `"title": ""`，尽管 `snapshot` 已暴露真实窗口标题（如 `"README.md — kuana-trial-project"`、`"Settings"`）。
+  2. 独立命令 `gpui-pilot --out <dir> screenshot` 每次均覆写 `001.png`（缺少自动递增编号或 `--file` 参数）。
+  3. `resize` 未按窗口的 `window_min_size` 钳制（可将 `720x480` 的 Settings 窗口缩至 `480x360`）。
+  4. `doctor` 报告 `method: dev_verify_ui`，而 `ps` 显示 `METHOD pilot`（见 [`src/bin/gpui_pilot.rs:18`](../src/bin/gpui_pilot.rs#L18) 与 [`src/server.rs:311`](../src/server.rs#L311)）。
+  5. 嵌入包含 `[workspace.lints]` 的工作区时，在 Rust `1.100.0` 下触发 `cargo::missing_lints_inheritance` 告警。
+  6. 被强制结束（kill）的进程会遗留陈旧 socket 文件（如 `kuana-<pid>.sock`），不过 `ps` 会干净忽略它。
+
 ---
 
 ## 外部 GPUI 应用找 Bug 实测汇总（脱敏摘要）
@@ -95,6 +113,19 @@
   1. **重复交互 ID**：`cmd-f` 展开替换栏（`#toggle-replace`）后，查找与替换两个 `TextInput` 共用 `id: "input-state"`，导致 `type --id input-state` 失败（`Expected one visible target, found 2`）。
   2. **窄窗口裁切与重叠（`420x320`）**：`Tab#activate-1` 被截断为 `"写作…"` 并与 `Button#new-tab` 紧贴、`Button#close-1` 消失，底部状态文本挤占 `#footer-shortcuts-btn`。
   3. **设置面板无障碍缺口（`#appearance`）**：6 个分段标签共用 `Tab#0`/`Tab#1` 重复 ID（已触发 `snapshot` 警告），`settings-tab-0..6` 与 `ui-lang-select` 的无障碍名称为空。对应修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)。
+
+### 3. `berkayakin/kuana-editor`（`220ad247`，纯 GPUI `0.3.0`，无 `gpui-kit` / `gpui-component`）
+
+- **测试环境**：macOS `27.3`（`26C62`），Rust `1.100.0`，Python `3.11`；应用提交 `220ad247faca46aa7840a9f36b216d8670b8c0a7`（无 `gpui-kit`、无 `gpui-component`）。
+- **改动范围与构建**：`Cargo.toml` `+4` 行、`src/main.rs` `+7` 行（`Cargo.lock` `+16/-2`）；接入前后 `prepare-gpui.py --check` 均通过；冷构建约 `6m03s`（`CARGO_PROFILE_DEV_STRIP=none`，依赖 `opt-level=3`，`kuana` 零告警）。
+- **2 次独立 clean-launch 结论**（`GPUI_PILOT=1`，隔离 `XDG_CONFIG_HOME`）：
+  - **2/2 PASS**：`ps`、`doctor`、`windows`、`snapshot`、`screenshot`，以及键盘/多窗口流程（onboarding → trust modal → Go to File `cmd-p` → Find bar `cmd-f` → Settings 多窗口 `cmd-,`）。
+  - **2/2 FAIL**：未标注应用上的语义命令（`find --role Button` 返回 `No matching nodes.`；无选择器 `type` 在输入框视觉上已聚焦时仍报错 `Expected one visible target, found 0`，见 BUG-10）。
+- **发现的问题（真实 UI / 无障碍）**：
+  1. **零 AccessKit 标注**：`src/*.rs` 中 `0/255` 个文件使用 `.role()` 或 `.aria_label()`（尽管 75 个文件使用 `.id(`、69 个文件使用 `focus_handle`/`tab_index`）；`snapshot` 始终仅返回 `Window#window`（`focus_state: "non_a11y_handle"`）。
+  2. **编辑器 Find bar 在合法窄尺寸下折叠与溢出**（`window_min_size` 为 `480x320`，`src/workspace/windows.rs:35`）：在 `640x480` 下，`Search` 输入框折叠为放大镜图标并隐藏 `"hello"`；在 `500x360` 下（2/2 复现），`W`、`.*`、`×` 按钮向右溢出并裁切出右侧边缘。
+  3. **活动栏 / 状态栏在 `640x480` 下碰撞**：左下角图标与状态栏 `× 0` 错误计数重叠。
+  4. **Settings 主题卡片在合法最小尺寸 `720x480` 下溢出**（`src/preferences/window.rs:48`）：4 列 Dark 主题网格未重排，模拟代码预览条裁切出卡片右边缘，`"Gruvbox Dark"` 截断为 `"Gruvbox D..."`，且 `"Follow system light or dark mode"` 开关换行至描述下方。
 
 ---
 
