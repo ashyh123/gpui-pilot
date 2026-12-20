@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-20
+
+Patch release improving plain GPUI (non-Kit) UX and diagnostics based on the `berkayakin/kuana-editor` field trial, plus Upstream GPUI PR Kit #2.
+
+### Fixed
+- **BUG-10**: Selectorless `type` when `focus_state` is `non_a11y_handle` (and no focused AccessKit text input exists) now returns an actionable error pointing callers to `.role(Role::TextInput)` / `.aria_label(...)` or `press <key>`, while preserving `PasswordInput` blocking.
+- **BUG-11.1**: `Operation::ListWindows` backfills empty `WindowInfo::title` values from `window.window_title()` without modifying `UiReviewHost`.
+- **BUG-11.2**: Screenshot output filenames auto-increment past existing `NNN.png` files so repeated standalone `gpui-pilot screenshot --out <dir>` calls no longer overwrite `001.png`.
+- **BUG-11.4**: Auto-discovery adopts `InstanceRecord::method` when neither `--method` nor `GPUI_PILOT_METHOD` is explicitly set, aligning `doctor` with `ps` (`pilot`).
+
+### Upstream
+- Added Upstream GPUI PR Kit #2 ([`patches/upstream/0002-local-a11y-frame-inspection.patch`](patches/upstream/0002-local-a11y-frame-inspection.patch) and [`patches/upstream/PR-2-local-a11y-inspection.md`](patches/upstream/PR-2-local-a11y-inspection.md)) covering Hooks 2 + 3 (local-only A11y frame inspection without OS AX activation), verified cleanly against `gpui-0.3.0.crate` both standalone and stacked after [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841).
+
+### Docs
+- Recorded the 2x clean-launch plain GPUI `0.3.0` trial on `berkayakin/kuana-editor` (`220ad247`, no `gpui-kit` / `gpui-component`) in [`ROADMAP.md`](ROADMAP.md), [`docs/roadmap.zh-CN.md`](docs/roadmap.zh-CN.md), and [`docs/release-issues.md`](docs/release-issues.md).
+- Added an `E0499` borrowing note in [`docs/embedding.md`](docs/embedding.md) for binding `PilotServer::start_from_env(cx)` before `cx.set_global(...)`.
+
 ## [0.1.1] - 2026-12-20
 
 Patch release fixing artifact documentation and `report.md` caption wording, and recording the first merged external fix verified with Pilot.
