@@ -1,0 +1,131 @@
+diff --git a/src/view.rs b/src/view.rs
+index 8173b28..8f6a005 100644
+--- a/src/view.rs
++++ b/src/view.rs
+@@ -484,7 +484,7 @@ fn request_layout_view(
+     render: &mut dyn FnMut(&mut Window, &mut App) -> AnyElement,
+ ) -> (LayoutId, Option<AnyElement>) {
+     window.with_rendered_view(entity_id, |window| {
+-        let caching_disabled = window.is_inspector_picking(cx);
++        let caching_disabled = window.is_inspector_picking(cx) || window.a11y.inspecting;
+         match cached_style {
+             Some(style) if !caching_disabled => {
+                 let mut root_style = Style::default();
+@@ -613,7 +613,7 @@ fn paint_view(
+     cx: &mut App,
+ ) {
+     window.with_rendered_view(entity_id, |window| {
+-        let caching_disabled = window.is_inspector_picking(cx);
++        let caching_disabled = window.is_inspector_picking(cx) || window.a11y.inspecting;
+         if cached && !caching_disabled {
+             window.with_element_state::<ViewElementState, _>(
+                 global_id.unwrap(),
+diff --git a/src/window.rs b/src/window.rs
+index 1e993e6..fabb60f 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -4560,7 +4560,9 @@ impl Window {
+         self.a11y.sync_active_flag();
+         let a11y_active_end_of_frame = self.a11y.is_active();
+ 
+-        let should_send_a11y_update = a11y_active_start_of_frame && a11y_active_end_of_frame;
++        let should_send_a11y_update = a11y_active_start_of_frame
++            && a11y_active_end_of_frame
++            && self.a11y.platform_active();
+ 
+         if a11y_active_start_of_frame {
+             // Harvest frame metadata for the debug dump while the live window
+@@ -8042,6 +8044,31 @@ impl Window {
+         self.a11y.is_active()
+     }
+ 
++    /// Enable or disable local accessibility tree inspection for this window.
++    ///
++    /// While enabled, each draw builds the AccessKit [`accesskit::TreeUpdate`]
++    /// and retains it for [`Window::a11y_frame`] without sending updates to the
++    /// platform accessibility adapter. View layout and paint caching are also
++    /// bypassed so the captured tree reflects the live element hierarchy.
++    pub fn set_local_a11y_inspection(&mut self, enabled: bool) {
++        if self.a11y.inspecting != enabled {
++            self.a11y.inspecting = enabled;
++            self.refresh();
++        }
++    }
++
++    /// Returns the last captured accessibility [`accesskit::TreeUpdate`], the
++    /// focused GPUI [`accesskit::NodeId`] (if any), and the monotonic frame
++    /// counter while local accessibility inspection is enabled.
++    pub fn a11y_frame(
++        &self,
++    ) -> Option<(&accesskit::TreeUpdate, Option<accesskit::NodeId>, u64)> {
++        self.a11y
++            .inspecting
++            .then(|| self.a11y.debug.a11y_frame())
++            .flatten()
++    }
++
+     /// Debug representation of the last frame's accessibility information.
+     pub fn debug_a11y_tree_json(&self) -> Option<String> {
+         self.a11y.debug_tree_json()
+diff --git a/src/window/a11y.rs b/src/window/a11y.rs
+index 882e661..e798b25 100644
+--- a/src/window/a11y.rs
++++ b/src/window/a11y.rs
+@@ -147,6 +147,8 @@ pub(crate) struct A11y {
+     /// At the end of the frame, we re-call [`Self::sync_active_flag`] to
+     /// determine whether we should actually send the finished [`TreeUpdate`].
+     active_this_frame: bool,
++    /// Whether local accessibility tree inspection is enabled for this window.
++    pub(crate) inspecting: bool,
+     pub(crate) nodes: A11yNodeBuilder,
+     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
+     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+@@ -159,7 +161,7 @@ pub(crate) struct A11y {
+     last_focus_without_node: Option<FocusId>,
+     /// Retains the last tree update (and, in debug builds, per-node provenance)
+     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
+-    debug: debug::A11yDebug,
++    pub(crate) debug: debug::A11yDebug,
+     /// Maps a view's [`EntityId`] to its `Render` type name
+     #[cfg(debug_assertions)]
+     pub(crate) view_type_names: FxHashMap<EntityId, &'static str>,
+@@ -175,6 +177,7 @@ impl A11y {
+             force_disabled,
+             active_flag,
+             active_this_frame: false,
++            inspecting: false,
+             nodes: A11yNodeBuilder::new(),
+             focus_ids: FxHashMap::default(),
+             node_bounds: FxHashMap::default(),
+@@ -212,7 +215,11 @@ impl A11y {
+     /// See the docs for [`Self::active_flag`] and [`Self::active_this_frame`]
+     /// for more commentary.
+     pub(crate) fn sync_active_flag(&mut self) {
+-        self.active_this_frame = self.is_enabled() && self.active_flag.load(Ordering::SeqCst);
++        self.active_this_frame = self.inspecting || self.platform_active();
++    }
++
++    pub(crate) fn platform_active(&self) -> bool {
++        self.is_enabled() && self.active_flag.load(Ordering::SeqCst)
+     }
+ 
+     pub(crate) fn is_enabled(&self) -> bool {
+diff --git a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
+index e184c3f..b5195b3 100644
+--- a/src/window/a11y/debug.rs
++++ b/src/window/a11y/debug.rs
+@@ -68,6 +68,14 @@ pub(crate) struct A11yDebug {
+ }
+ 
+ impl A11yDebug {
++    pub(crate) fn a11y_frame(&self) -> Option<(&TreeUpdate, Option<NodeId>, u64)> {
++        Some((
++            self.last_tree_update.as_ref()?,
++            self.last_gpui_focus,
++            self.frame_number,
++        ))
++    }
++
+     pub(crate) fn capture(
+         &mut self,
+         update: &TreeUpdate,
