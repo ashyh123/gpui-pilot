@@ -1354,3 +1354,27 @@ fn cli_batch_stale_ref_reports_failed() {
     assert_eq!(step2["code"], "stale_ref");
     assert_eq!(step2["outcome"], "rejected");
 }
+
+#[test]
+fn cli_screenshot_auto_increments_across_separate_invocations() {
+    let dir = TempDir::new("gp-cli-shots-inc");
+    let sock = dir.path().join("pilot.sock");
+    let out_dir = dir.path().join("out");
+    let (_server, _state) = spawn_mock_host(sock.clone());
+
+    let sock_s = sock.to_str().unwrap();
+    let out_s = out_dir.to_str().unwrap();
+
+    let shot1 = run_cli(&["screenshot", "--socket", sock_s, "--out", out_s, "--json"]);
+    assert!(shot1.status.success(), "stderr: {}", stderr_str(&shot1));
+    let parsed1: Value = serde_json::from_str(&stdout_str(&shot1)).expect("valid json shot1");
+    assert_eq!(parsed1["screenshot"], "001.png");
+
+    let shot2 = run_cli(&["screenshot", "--socket", sock_s, "--out", out_s, "--json"]);
+    assert!(shot2.status.success(), "stderr: {}", stderr_str(&shot2));
+    let parsed2: Value = serde_json::from_str(&stdout_str(&shot2)).expect("valid json shot2");
+    assert_eq!(parsed2["screenshot"], "002.png");
+
+    assert!(out_dir.join("001.png").exists(), "expected 001.png on disk");
+    assert!(out_dir.join("002.png").exists(), "expected 002.png on disk");
+}

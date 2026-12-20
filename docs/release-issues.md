@@ -17,8 +17,8 @@
 | **BUG-07** | `Medium` | Pilot 识别限制 | **Fixed** | 仅绑定 `.dropdown_menu(...)` / `mouse_down` 的按钮被标为 `[disabled]` | 新增 `Window::ui_review_handles_pointer` 并在 `src/engine.rs` 结合指针监听与 AccessKit 语义判定 `clickable` / `disabled` |
 | **BUG-08** | `Low` | 文档准确性 | **Fixed (v0.1.1)** | README 称 PNG、`report.md`、`steps.json` 都在同一 `Artifacts:` 目录，但 `./scripts/demo.sh` 只产出 PNG 与 `timeline.*` | 已在 `README.md` 与 `docs/zh-CN.md` 按 `./scripts/demo-race.sh` 与 `./scripts/demo.sh` 区分产物说明 |
 | **BUG-09** | `Low` | 报告措辞 | **Fixed (v0.1.1)** | 拒绝后已恢复的会话结论为 `PASSED (… refused and recovered)`，但截图说明仍写 `captured after failure` | 已在 `src/client.rs` 对 `stale_ref` 拒绝改用 `captured after refused action (stale_ref)` 措辞，并在 `tests/cli_integration.rs` 补充回归测试 |
-| **BUG-10** | `Medium` | 纯 GPUI 输入 | **Open (v0.1.2)** | 无选择器 `type <text>` 在焦点落在非无障碍 GPUI `FocusHandle`（`focus_state: "non_a11y_handle"`）时报错 `Expected one visible target, found 0`，而 `press <char>` 可直接输入 | 在无选择器 `type` 路径下支持直接派发至已聚焦的非无障碍 `FocusHandle` 或提供明确回退提示 |
-| **BUG-11** | `Low` | CLI 体验与诊断 | **Open (v0.1.2)** | `kuana-editor` 实测发现 6 项 CLI 体验与诊断摩擦（`windows` 空标题、`screenshot` 覆写、`resize` 未钳制最小尺寸、`doctor`/`ps` 方法名不一致、workspace lint 告警、残留 socket 文件） | 逐项收敛标题透出、截图命名、`window_min_size` 校验、方法名统一、`[lints]` 继承与进程退出清理 |
+| **BUG-10** | `Medium` | 纯 GPUI 输入 | **Fixed (v0.1.2)** | 无选择器 `type <text>` 在焦点落在非无障碍 GPUI `FocusHandle`（`focus_state: "non_a11y_handle"`）时报错 `Expected one visible target, found 0`，而 `press <char>` 可直接输入 | 已返回可操作的 `non_a11y_handle` 诊断错误，指引调用方补充 `.role(Role::TextInput)` / `.aria_label(...)` 或改用 `press <key>` |
+| **BUG-11** | `Low` | CLI 体验与诊断 | **Partially Fixed (v0.1.2)** | `kuana-editor` 实测发现 6 项 CLI 体验与诊断摩擦（`windows` 空标题、`screenshot` 覆写、`resize` 未钳制最小尺寸、`doctor`/`ps` 方法名不一致、workspace lint 告警、残留 socket 文件） | 已修复第 1、2、4 项（`windows` 标题回填、截图自动递增命名、`doctor` 对齐发现实例的 `method`）；第 3、5、6 项因 GPUI API / 外部工作区边界继续跟踪 |
 
 ---
 
@@ -77,21 +77,21 @@
 - **现象**：F3（PR #18）之后，拒绝后已恢复的会话结论为 `Result: PASSED (1 stale action(s) refused and recovered)`，但同一份报告里的截图说明仍是 `![Step 2 (captured after failure on window …)](002.png)`，读者会以为有一步失败了。
 - **修复**：在 `src/client.rs` 生成 `post_error` 截图说明时区分 `is_refused_stale(s)` 拒绝与真实失败，前者输出 `Step {step} (captured after refused action (stale_ref) on window {win})`，后者保留 `captured after failure on window {win}`；并在 `tests/cli_integration.rs` 中补充回归断言。
 
-### BUG-10（`Medium` | 纯 GPUI 输入 — Open，v0.1.2）
+### BUG-10（`Medium` | 纯 GPUI 输入 — Fixed，v0.1.2）
 
 - **来源**：`berkayakin/kuana-editor`（`220ad247`，纯 GPUI `0.3.0`，无 `gpui-kit` / `gpui-component`）2 次独立 clean-launch 实测。
 - **现象**：当输入框视觉上已聚焦（如 Go to File 弹层 `cmd-p` 与编辑器查找栏 `cmd-f`），但应用缺少 AccessKit 标注导致 `snapshot` 仅返回 `Window#window`（`focus_state: "non_a11y_handle"`）时，无选择器 `type <text>` 报错 `Expected one visible target, found 0`；而逐字符 `press <char>` 可直接输入。
-- **修复方向**：在 v0.1.2 中为无选择器 `type` 评估针对非无障碍 GPUI `FocusHandle` 的直接文本派发能力，或明确给出回退至 `press <char>` 的错误提示。
+- **修复**：在 `src/client.rs` 无选择器 `type` 分支中保留 `PasswordInput` 拦截逻辑，并在 `focus_state == "non_a11y_handle"` 时返回可操作的诊断错误，指引调用方为控件补充 `.role(Role::TextInput)` / `.aria_label(...)` 或改用 `press <key>` 直接发送按键。
 
-### BUG-11（`Low` | CLI 体验与诊断 — Open，v0.1.2）
+### BUG-11（`Low` | CLI 体验与诊断 — Partially Fixed，v0.1.2）
 
-- **来源**：同上，`berkayakin/kuana-editor` 实测过程中记录的 6 项摩擦点：
-  1. `windows` 对所有窗口返回 `"title": ""`，尽管 `snapshot` 已暴露真实窗口标题（如 `"README.md — kuana-trial-project"`、`"Settings"`）。
-  2. 独立命令 `gpui-pilot --out <dir> screenshot` 每次均覆写 `001.png`（缺少自动递增编号或 `--file` 参数）。
-  3. `resize` 未按窗口的 `window_min_size` 钳制（可将 `720x480` 的 Settings 窗口缩至 `480x360`）。
-  4. `doctor` 报告 `method: dev_verify_ui`，而 `ps` 显示 `METHOD pilot`（见 [`src/bin/gpui_pilot.rs:18`](../src/bin/gpui_pilot.rs#L18) 与 [`src/server.rs:311`](../src/server.rs#L311)）。
-  5. 嵌入包含 `[workspace.lints]` 的工作区时，在 Rust `1.100.0` 下触发 `cargo::missing_lints_inheritance` 告警。
-  6. 被强制结束（kill）的进程会遗留陈旧 socket 文件（如 `kuana-<pid>.sock`），不过 `ps` 会干净忽略它。
+- **来源**：同上，`berkayakin/kuana-editor` 实测过程中记录的 6 项摩擦点（第 1、2、4 项已在 v0.1.2 修复；第 3、5、6 项因 GPUI API / 外部工作区边界继续跟踪）：
+  1. **Fixed (v0.1.2)**：`windows` 对所有窗口返回 `"title": ""`，尽管 `snapshot` 已暴露真实窗口标题（如 `"README.md — kuana-trial-project"`、`"Settings"`）。现已在 `src/engine.rs` 处理 `Operation::ListWindows {}` 时对空标题通过 `window.window_title()` 回填。
+  2. **Fixed (v0.1.2)**：独立命令 `gpui-pilot --out <dir> screenshot` 每次均覆写 `001.png`（缺少自动递增编号或 `--file` 参数）。现已在 `src/client.rs` 按输出目录中已存在文件自动递增编号。
+  3. **Tracking**：`resize` 未按窗口的 `window_min_size` 钳制（可将 `720x480` 的 Settings 窗口缩至 `480x360`）。受 GPUI API 边界限制，暂继续跟踪。
+  4. **Fixed (v0.1.2)**：`doctor` 报告 `method: dev_verify_ui`，而 `ps` 显示 `METHOD pilot`（见 [`src/bin/gpui_pilot.rs:18`](../src/bin/gpui_pilot.rs#L18) 与 [`src/server.rs:311`](../src/server.rs#L311)）。现已在 `src/bin/gpui_pilot.rs` 增加 `method_explicit` 标记，通过发现解析实例且未显式指定 `--method` / `GPUI_PILOT_METHOD` 时自动采用实例注册的 `method`。
+  5. **Tracking**：嵌入包含 `[workspace.lints]` 的工作区时，在 Rust `1.100.0` 下触发 `cargo::missing_lints_inheritance` 告警。属外部工作区边界，暂继续跟踪。
+  6. **Tracking**：被强制结束（kill）的进程会遗留陈旧 socket 文件（如 `kuana-<pid>.sock`），不过 `ps` 会干净忽略它。属进程强杀与外部工作区边界，暂继续跟踪。
 
 ---
 
