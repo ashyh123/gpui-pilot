@@ -1208,6 +1208,14 @@ fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
         ),
         "unexpected summary:\n{report_recovered}"
     );
+    assert!(
+        report_recovered.contains("captured after refused action (stale_ref) on window"),
+        "expected refused stale_ref screenshot caption in report.md, got:\n{report_recovered}"
+    );
+    assert!(
+        !report_recovered.contains("captured after failure"),
+        "stale_ref refused screenshot should not be labeled as failure:\n{report_recovered}"
+    );
     let steps_recovered: Value =
         serde_json::from_str(&fs::read_to_string(out_recovered.join("steps.json")).unwrap())
             .unwrap();
@@ -1215,6 +1223,7 @@ fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
     assert_eq!(step2["ok"], false);
     assert_eq!(step2["code"], "stale_ref");
     assert_eq!(step2["outcome"], "rejected");
+    assert_eq!(step2["screenshot_timing"], "post_error");
 
     // 2. Refuse then exit without verified retry -> INCOMPLETE
     let out_incomplete = dir.path().join("out-incomplete");

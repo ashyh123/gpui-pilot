@@ -1060,7 +1060,13 @@ impl Session {
                             .and_then(Value::as_u64)
                             .map(|w| w.to_string())
                             .unwrap_or_else(|| "unknown".to_owned());
-                        format!("Step {step} (captured after failure on window {win})")
+                        if is_refused_stale(s) {
+                            format!(
+                                "Step {step} (captured after refused action (stale_ref) on window {win})"
+                            )
+                        } else {
+                            format!("Step {step} (captured after failure on window {win})")
+                        }
                     } else {
                         format!("Step {step}")
                     };
