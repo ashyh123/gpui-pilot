@@ -46,7 +46,7 @@ cd gpui-pilot
 | `./scripts/demo.sh --kit` | 使用 GPUI Kit 1.0 按钮和应用根视图运行同样的 8 项检查。 |
 | `./scripts/demo.sh --kit --watch` | 操作 GPUI Kit 1.0 示例并同步录制。 |
 
-打开终端打印的 `timeline.html`，即可按来源筛选事件并展开状态差异。PNG 截图、`report.md`、`steps.json` 与 `timeline.*` 均位于终端打印的同一 `Artifacts:` 输出目录中（`report.md` 会链接已捕获的 PNG 截图）。
+打开终端打印的 `timeline.html`，即可按来源筛选事件并展开状态差异。在终端打印的 `Artifacts:` 输出目录中，`./scripts/demo-race.sh` 会生成 PNG 截图、`report.md`、`steps.json` 与 `timeline.*`（`report.md` 会链接已捕获的 PNG 截图），而 `./scripts/demo.sh` 只生成 PNG 截图与 `timeline.*`（不包含 `report.md` 或 `steps.json`）。
 
 ![真实 GPUI Kit 示例中的控件状态变化](timeline.png)
 
@@ -102,6 +102,7 @@ CLI 通过 Unix socket 工作，目前无 Windows 原生宿主或通用桌面截
 - **仅限开发构建** — `PilotServer::start_from_env` 在 release 构建下为空操作。
 - **需要一处小规模 GPUI 补丁** — 共 6 个文件、7 组钩子，详见 [`docs/patch-inventory.md`](patch-inventory.md)。
 - **上游 PR 推进中** — 首个最小辅助方法（`Window::dispatch_text_input`）已提交为 [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841)（详情见 [`patches/upstream/README.md`](../patches/upstream/README.md)）。
+- **真实案例** — 使用 Pilot 在 `markverse-app/markverse` 中发现并验证的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)。
 
 ## 隐私与许可证
 

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-20
+
+Patch release fixing artifact documentation and `report.md` caption wording, and recording the first merged external fix verified with Pilot.
+
+### Fixed
+- **BUG-08**: Clarified in [`README.md`](README.md) and [`docs/zh-CN.md`](docs/zh-CN.md) that `./scripts/demo-race.sh` writes PNG screenshots, `report.md`, `steps.json`, and `timeline.*` to the printed `Artifacts:` directory (with `report.md` linking captured PNGs), while `./scripts/demo.sh` writes PNG screenshots and `timeline.*` (no `report.md` or `steps.json`).
+- **BUG-09**: `report.md` screenshot captions for `post_error` captures after a `stale_ref` refused action now read `captured after refused action (stale_ref) on window <id>` instead of `captured after failure on window <id>`, keeping the failure wording for real failures.
+
+### Docs
+- Recorded the merged `markverse-app/markverse` Settings accessibility fix verified with Pilot ([markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)) in [`README.md`](README.md), [`docs/zh-CN.md`](docs/zh-CN.md), [`ROADMAP.md`](ROADMAP.md), [`docs/roadmap.zh-CN.md`](docs/roadmap.zh-CN.md), and [`docs/release-issues.md`](docs/release-issues.md).
+- Updated BUG-08 and BUG-09 status to `Fixed (v0.1.1)` in [`docs/release-issues.md`](docs/release-issues.md).
+
 ## [0.1.0] - 2026-12-19
 
 Initial release of `gpui-pilot` (source release; not published to crates.io).

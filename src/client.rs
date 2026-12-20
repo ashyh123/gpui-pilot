@@ -1052,18 +1052,25 @@ impl Session {
                 "- {step} · `{op} {args}`{window_tag} · {outcome}{effect}{closed_tag}"
             ));
             if let Some(shot) = s.get("screenshot").and_then(Value::as_str) {
-                let caption =
-                    if s.get("screenshot_timing").and_then(Value::as_str) == Some("post_error") {
-                        let win = s
-                            .get("evidence_window")
-                            .or_else(|| s.get("window"))
-                            .and_then(Value::as_u64)
-                            .map(|w| w.to_string())
-                            .unwrap_or_else(|| "unknown".to_owned());
-                        format!("Step {step} (captured after failure on window {win})")
+                let caption = if s.get("screenshot_timing").and_then(Value::as_str)
+                    == Some("post_error")
+                {
+                    let win = s
+                        .get("evidence_window")
+                        .or_else(|| s.get("window"))
+                        .and_then(Value::as_u64)
+                        .map(|w| w.to_string())
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    if is_refused_stale(s) {
+                        format!(
+                                "Step {step} (captured after refused action (stale_ref) on window {win})"
+                            )
                     } else {
-                        format!("Step {step}")
-                    };
+                        format!("Step {step} (captured after failure on window {win})")
+                    }
+                } else {
+                    format!("Step {step}")
+                };
                 lines.push(String::new());
                 lines.push(format!("![{caption}]({shot})"));
                 lines.push(String::new());
