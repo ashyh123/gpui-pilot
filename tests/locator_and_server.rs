@@ -7,7 +7,9 @@ use gpui_pilot::locator::{Expectation, Locator, WaitState};
 use gpui_pilot::protocol::{code, PilotError};
 use gpui_pilot::server::{env_server_config, ServerConfig, UnixRpcServer};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -254,7 +256,7 @@ fn wait_state_and_expectation_builders() {
 #[test]
 fn typed_session_methods_work_against_unix_rpc_server() {
     let dir = TempDir::new("gp-typed");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, state) = spawn_fake_ui_server(sock.clone(), None);
 
@@ -342,7 +344,7 @@ fn typed_session_methods_work_against_unix_rpc_server() {
 #[test]
 fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     let dir = TempDir::new("gp-srv");
-    let sock = dir.path().join("nested/pilot.sock");
+    let sock = dir.endpoint("nested/pilot.sock");
     let hits = Arc::new(AtomicU64::new(0));
     let hits_bg = Arc::clone(&hits);
 
@@ -356,14 +358,17 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     .expect("bind server");
 
     // Parent dir 0700 and socket 0600
-    let dir_mode = fs::metadata(sock.parent().unwrap())
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    let sock_mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    assert_eq!(sock_mode, 0o600);
+    #[cfg(unix)]
+    {
+        let dir_mode = fs::metadata(sock.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let sock_mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+    }
 
     // hello, custom method, legacy dev_verify_ui alias, unknown method error
     let mut client = SocketClient::connect(&sock, "custom_pilot").expect("connect");
@@ -426,6 +431,7 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     assert!(!sock.exists(), "socket should be removed on drop");
 }
 
+#[cfg(unix)]
 #[test]
 fn binding_and_cleanup_preserve_files_links_and_replacement_servers() {
     let dir = TempDir::new("gp-guard");

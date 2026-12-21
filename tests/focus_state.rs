@@ -67,7 +67,7 @@ fn spawn_host(socket_path: PathBuf, focus_state: Option<&'static str>) -> UnixRp
 fn session_snapshot_and_summary_forward_focus_state() {
     for state in ["none", "a11y_node", "non_a11y_handle"] {
         let dir = TempDir::new("focus-state-session");
-        let socket = dir.path().join("host.sock");
+        let socket = dir.endpoint("host.sock");
         let _server = spawn_host(socket.clone(), Some(state));
         let client = SocketClient::connect(&socket, "dev_verify_ui").expect("connect");
         let mut session = Session::new(client, dir.path().join("out")).expect("session");
@@ -86,7 +86,7 @@ fn session_snapshot_and_summary_forward_focus_state() {
 
     // Omitted focus_state remains accepted for backward compatibility.
     let dir = TempDir::new("focus-state-omitted");
-    let socket = dir.path().join("host.sock");
+    let socket = dir.endpoint("host.sock");
     let _server = spawn_host(socket.clone(), None);
     let client = SocketClient::connect(&socket, "dev_verify_ui").expect("connect");
     let mut session = Session::new(client, dir.path().join("out")).expect("session");
@@ -131,7 +131,7 @@ fn cli_snapshot_prints_hint_only_for_non_a11y_handle() {
         ("none", false),
     ] {
         let dir = TempDir::new("focus-state-cli");
-        let socket = dir.path().join("host.sock");
+        let socket = dir.endpoint("host.sock");
         let _server = spawn_host(socket.clone(), Some(state));
 
         let output = Command::new(BIN)

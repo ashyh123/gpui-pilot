@@ -411,3 +411,215 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create test dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn unique_pipe() -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        PathBuf::from(format!(
+            r"\\.\pipe\gpui-pilot-ut-{}-{id}",
+            std::process::id()
+        ))
+    }
+
+    fn accept_stream(listener: &TransportListener) -> TransportStream {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok(stream) => return stream,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for pipe accept"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(err) => panic!("unexpected accept error: {err}"),
+            }
+        }
+    }
+
+    #[test]
+    fn windows_round_trip_and_peer_same_user() {
+        let pipe = unique_pipe();
+        let listener = TransportListener::bind(&pipe).expect("bind");
+
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        let mut client = TransportStream::connect(&pipe).expect("connect");
+        let server = accept_stream(&listener);
+        server.set_nonblocking(false).expect("blocking");
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("read timeout");
+        server
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("write timeout");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("client read timeout");
+        client
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("client write timeout");
+
+        assert!(client.peer_same_user());
+        assert!(server.peer_same_user());
+
+        let mut client_clone = client.try_clone().expect("try_clone");
+        client_clone.write_all(b"ping\n").expect("write");
+        client_clone.flush().expect("flush");
+
+        let mut buf = [0u8; 5];
+        (&server).read_exact(&mut buf).expect("read");
+        assert_eq!(&buf, b"ping\n");
+
+        (&server).write_all(b"pong\n").expect("write reply");
+        client.read_exact(&mut buf).expect("read reply");
+        assert_eq!(&buf, b"pong\n");
+
+        listener.cleanup();
+        listener.cleanup();
+    }
+
+    #[test]
+    fn windows_read_timeout_returns_timed_out() {
+        let pipe = unique_pipe();
+        let listener = TransportListener::bind(&pipe).expect("bind");
+
+        let mut client = TransportStream::connect(&pipe).expect("connect");
+        let _server = accept_stream(&listener);
+        client
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .expect("set read timeout");
+
+        let mut buf = [0u8; 16];
+        let err = client.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "unexpected err: {err}");
+
+        listener.cleanup();
+    }
+
+    #[test]
+    fn windows_duplicate_bind_rejected() {
+        let pipe = unique_pipe();
+        let listener = TransportListener::bind(&pipe).expect("bind");
+
+        let err = TransportListener::bind(&pipe).unwrap_err();
+        assert!(
+            err.message.contains("socket already in use"),
+            "unexpected error: {}",
+            err.message
+        );
+
+        listener.cleanup();
+    }
+
+    #[test]
+    fn windows_diagnose_endpoint_and_liveness() {
+        let dir = TestDir::new("gp-tr-win-diag");
+        let missing = unique_pipe();
+        assert_eq!(diagnose_endpoint(&missing), EndpointDiagnosis::Missing);
+        assert!(!is_live_endpoint(&missing));
+
+        let regular = dir.path().join("regular.txt");
+        fs::write(&regular, b"hi").unwrap();
+        assert_eq!(diagnose_endpoint(&regular), EndpointDiagnosis::NotEndpoint);
+        assert!(!is_live_endpoint(&regular));
+
+        let pipe = unique_pipe();
+        let listener = TransportListener::bind(&pipe).expect("bind");
+        assert_eq!(diagnose_endpoint(&pipe), EndpointDiagnosis::Other);
+        assert!(is_live_endpoint(&pipe));
+
+        assert!(process_alive(std::process::id()));
+        listener.cleanup();
+    }
+
+    #[test]
+    fn windows_private_dir_and_file_helpers() {
+        let dir = TestDir::new("gp-tr-win-file");
+        let priv_dir = dir.path().join("priv");
+        ensure_private_dir(&priv_dir).expect("ensure private dir");
+        assert!(is_private_dir_owned_by_current_user(&priv_dir));
+        ensure_private_dir(&priv_dir).expect("ensure private dir idempotent");
+
+        let created = priv_dir.join("new.jsonl");
+        let mut f = create_private_file_new(&created).expect("create new");
+        f.write_all(b"{}\n").unwrap();
+        drop(f);
+        assert!(is_private_file_owned_by_current_user(&created));
+        assert!(create_private_file_new(&created).is_err());
+
+        let tmp = priv_dir.join(".rec.tmp");
+        let fin = priv_dir.join("rec.json");
+        write_private_file_atomic(&tmp, &fin, b"{\"ok\":true}").expect("atomic write");
+        assert!(!tmp.exists());
+        assert_eq!(fs::read(&fin).unwrap(), b"{\"ok\":true}");
+        assert!(is_private_file_owned_by_current_user(&fin));
+    }
+
+    #[test]
+    fn windows_default_auto_endpoint_path_and_normalize() {
+        let reg = Path::new(r"C:\Temp\gp");
+        let path = default_auto_endpoint_path(reg, "my-app", 1234).expect("auto path");
+        let text = path.to_string_lossy();
+        assert!(
+            text.starts_with(r"\\.\pipe\gpui-pilot-"),
+            "unexpected pipe path: {text}"
+        );
+        assert!(
+            text.ends_with("-my-app-1234"),
+            "unexpected pipe path: {text}"
+        );
+        assert!(text.chars().count() <= 256, "len={}", text.chars().count());
+
+        let long_app = "a".repeat(300);
+        let truncated = default_auto_endpoint_path(reg, &long_app, 1234).expect("truncated");
+        let truncated_text = truncated.to_string_lossy();
+        assert!(truncated_text.starts_with(r"\\.\pipe\gpui-pilot-"));
+        assert!(
+            truncated_text.chars().count() <= 256,
+            "len={}",
+            truncated_text.chars().count()
+        );
+        assert!(truncated_text.ends_with("-1234"));
+
+        let pipe = Path::new(r"\\.\pipe\gpui-pilot-custom");
+        assert_eq!(
+            normalize_endpoint_path(pipe),
+            PathBuf::from(r"\\.\pipe\gpui-pilot-custom")
+        );
+    }
+}

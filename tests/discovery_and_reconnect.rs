@@ -1,7 +1,6 @@
-#![cfg(unix)]
-
 mod common;
 
+use common::TempDir;
 use gpui_pilot::client::LazySession;
 use gpui_pilot::discovery::{
     default_auto_socket_path, discover_instances, register_instance, registry_dir,
@@ -13,6 +12,7 @@ use gpui_pilot::transport;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,31 +24,6 @@ use std::time::Duration;
 const BIN: &str = env!("CARGO_BIN_EXE_gpui-pilot");
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 struct RegistryGuard {
     _lock: MutexGuard<'static, ()>,
@@ -138,11 +113,14 @@ fn server_auto_registers_with_private_permissions_and_cleans_up_on_drop() {
     let reg = dir.path().join("registry");
     let _env = RegistryGuard::set(&reg);
 
-    let sock = dir.path().join("app.sock");
+    let sock = dir.endpoint("app.sock");
     let server = spawn_mock_ui_server(sock.clone(), "alpha", 1);
 
-    let reg_meta = fs::symlink_metadata(&reg).expect("registry dir metadata");
-    assert_eq!(reg_meta.permissions().mode() & 0o777, 0o700);
+    #[cfg(unix)]
+    {
+        let reg_meta = fs::symlink_metadata(&reg).expect("registry dir metadata");
+        assert_eq!(reg_meta.permissions().mode() & 0o777, 0o700);
+    }
 
     let json_files: Vec<PathBuf> = fs::read_dir(&reg)
         .expect("read registry dir")
@@ -151,8 +129,11 @@ fn server_auto_registers_with_private_permissions_and_cleans_up_on_drop() {
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
         .collect();
     assert_eq!(json_files.len(), 1, "expected 1 registration file");
-    let file_meta = fs::symlink_metadata(&json_files[0]).expect("record metadata");
-    assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        let file_meta = fs::symlink_metadata(&json_files[0]).expect("record metadata");
+        assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+    }
 
     let discovered = discover_instances();
     assert_eq!(discovered.len(), 1);
@@ -195,7 +176,7 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
         uid: transport::current_user_id(),
         user: None,
         app: "dead-app".to_owned(),
-        socket: dir.path().join("dead.sock"),
+        socket: dir.endpoint("dead.sock"),
         method: "pilot".to_owned(),
         started_at_ms: 1,
     };
@@ -208,7 +189,7 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
         uid: transport::current_user_id(),
         user: None,
         app: "stale-app".to_owned(),
-        socket: dir.path().join("missing.sock"),
+        socket: dir.endpoint("missing.sock"),
         method: "pilot".to_owned(),
         started_at_ms: 2,
     };
@@ -220,7 +201,7 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
     fs::write(&corrupt_path, b"{not json").unwrap();
 
     // One live server.
-    let live_sock = dir.path().join("live.sock");
+    let live_sock = dir.endpoint("live.sock");
     let server = spawn_mock_ui_server(live_sock.clone(), "live", 1);
 
     // Record pointing at the live server with matching uid but a different user key.
@@ -234,7 +215,11 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
         started_at_ms: 3,
     };
     let other_user_path = reg.join("other-user.json");
-    fs::write(&other_user_path, serde_json::to_vec(&other_user_rec).unwrap()).unwrap();
+    fs::write(
+        &other_user_path,
+        serde_json::to_vec(&other_user_rec).unwrap(),
+    )
+    .unwrap();
 
     let live = discover_instances();
     assert_eq!(live.len(), 1);
@@ -261,7 +246,7 @@ fn cli_ps_lists_live_instances_and_doctor_connects_without_socket_flag() {
     let reg = dir.path().join("registry");
     let _env = RegistryGuard::set(&reg);
 
-    let sock = dir.path().join("single.sock");
+    let sock = dir.endpoint("single.sock");
     let server = spawn_mock_ui_server(sock.clone(), "SoloApp", 42);
 
     // `gpui-pilot ps --json` lists the live server.
@@ -326,7 +311,7 @@ fn cli_ps_lists_live_instances_and_doctor_connects_without_socket_flag() {
     );
 
     // Adding a second instance makes socketless doctor report candidates clearly.
-    let sock2 = dir.path().join("second.sock");
+    let sock2 = dir.endpoint("second.sock");
     let server2 = spawn_mock_ui_server(sock2.clone(), "SecondApp", 43);
     let ambig_out = Command::new(BIN)
         .args(["doctor"])
@@ -356,7 +341,7 @@ fn lazy_session_auto_reconnects_to_new_server_socket_and_preserves_step_numbers(
     let out_dir = dir.path().join("out");
     let _env = RegistryGuard::set(&reg);
 
-    let sock_a = dir.path().join("a.sock");
+    let sock_a = dir.endpoint("a.sock");
     let mut server_a = spawn_mock_ui_server(sock_a.clone(), "ServerA", 10);
 
     let mut lazy = LazySession::new_auto(None, None, "pilot", out_dir);
@@ -373,7 +358,7 @@ fn lazy_session_auto_reconnects_to_new_server_socket_and_preserves_step_numbers(
     assert_eq!(failed["ok"], false, "expected error while Server A is down");
     assert_eq!(failed["step"], 2);
 
-    let sock_b = dir.path().join("b.sock");
+    let sock_b = dir.endpoint("b.sock");
     let server_b = spawn_mock_ui_server(sock_b.clone(), "ServerB", 20);
 
     let snap_b = lazy.request(json!({ "op": "snapshot" }));
@@ -399,13 +384,24 @@ fn auto_socket_path_and_env_server_config_auto_and_symlink_rejection() {
     let (cfg, bg) = env_server_config(Some(OsString::from("auto")), None, Some("1".to_owned()))
         .expect("auto socket config");
     assert!(bg);
+    #[cfg(unix)]
     assert!(cfg.socket_path.starts_with(&reg));
+    #[cfg(windows)]
+    assert!(cfg
+        .socket_path
+        .to_string_lossy()
+        .starts_with(r"\\.\pipe\gpui-pilot-"));
     let expected = default_auto_socket_path("My App!!").expect("default_auto_socket_path");
     assert!(expected.to_string_lossy().contains("my-app-"));
+    #[cfg(unix)]
     assert!(expected.to_string_lossy().ends_with(".sock"));
+    #[cfg(windows)]
+    assert!(expected
+        .to_string_lossy()
+        .starts_with(r"\\.\pipe\gpui-pilot-"));
 
     // Register with explicit app name and verify app filter matching.
-    let sock = dir.path().join("named.sock");
+    let sock = dir.endpoint("named.sock");
     let server = UnixRpcServer::bind(ServerConfig::new(&sock), |_, respond| {
         respond(Ok(json!({})));
     })
@@ -417,12 +413,15 @@ fn auto_socket_path_and_env_server_config_auto_and_symlink_rejection() {
     drop(_extra);
     drop(server);
 
-    // Symlink registry directory must be rejected.
-    let real = dir.path().join("real");
-    fs::create_dir_all(&real).unwrap();
-    let link = dir.path().join("link-reg");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    std::env::set_var("GPUI_PILOT_REGISTRY_DIR", &link);
-    assert!(default_auto_socket_path("app").is_err());
-    assert!(discover_instances().is_empty());
+    #[cfg(unix)]
+    {
+        // Symlink registry directory must be rejected.
+        let real = dir.path().join("real");
+        fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link-reg");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        std::env::set_var("GPUI_PILOT_REGISTRY_DIR", &link);
+        assert!(default_auto_socket_path("app").is_err());
+        assert!(discover_instances().is_empty());
+    }
 }

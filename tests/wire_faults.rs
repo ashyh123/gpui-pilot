@@ -1,76 +1,50 @@
-#![cfg(unix)]
-
 //! BUG-103: fake a host that misses deadlines and sends plausible but unrelated replies.
 
 mod common;
 
+use common::TempDir;
 use gpui_pilot::client::{LazySession, SocketClient};
+use gpui_pilot::transport::{TransportListener, TransportStream};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(5);
 
 struct Host {
-    dir: PathBuf,
+    listener: TransportListener,
+    dir: TempDir,
     path: PathBuf,
-    listener: UnixListener,
-}
-
-fn fresh_dir() -> PathBuf {
-    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
-    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = fs::canonicalize("/tmp")
-        .unwrap()
-        .join(format!("pilot-{}-{nonce}-{seq}", std::process::id()));
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    dir
 }
 
 impl Host {
-    fn new_in(dir: PathBuf) -> Self {
-        let path = dir.join("ui.sock");
+    fn new_in(dir: TempDir) -> Self {
+        let path = dir.endpoint("ui.sock");
+        #[cfg(unix)]
         assert!(path.as_os_str().len() <= 103);
-        let listener = UnixListener::bind(&path).unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let listener = TransportListener::bind(&path).unwrap();
         Self {
+            listener,
             dir,
             path,
-            listener,
         }
     }
 
     fn new() -> Self {
-        Self::new_in(fresh_dir())
+        Self::new_in(TempDir::new("pilot"))
     }
 
     fn accept(&self) -> Peer {
-        let deadline = Instant::now() + LIMIT;
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(LIMIT)).unwrap();
-                    stream.set_write_timeout(Some(LIMIT)).unwrap();
-                    return Peer(BufReader::new(stream));
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
-                    thread::park_timeout(Duration::from_millis(5));
-                }
-                Err(e) => panic!("Expected a new connection: {e}"),
-            }
-        }
+        let stream = common::accept_stream(&self.listener);
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream.set_write_timeout(Some(LIMIT)).unwrap();
+        Peer(BufReader::new(stream))
     }
 
     fn handshake(&self) -> Peer {
@@ -82,13 +56,7 @@ impl Host {
     }
 }
 
-impl Drop for Host {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-struct Peer(BufReader<UnixStream>);
+struct Peer(BufReader<TransportStream>);
 
 impl Peer {
     fn read(&mut self) -> Value {
@@ -171,14 +139,14 @@ impl Drop for Process {
 
 fn timeout_then_windows(mcp: bool, partial: bool) {
     let host = Host::new();
-    let out = host.dir.join("out");
+    let out = host.dir.path().join("out");
     let mut command = Command::new(env!("CARGO_BIN_EXE_gpui-pilot"));
     if mcp {
         command.arg("--mcp");
     }
     let mut process = Process(
         command
-            .env("HOME", &host.dir)
+            .env("HOME", host.dir.path())
             .arg("--socket")
             .arg(&host.path)
             .args(["--method", "test_ui"])
@@ -304,7 +272,7 @@ fn mcp_reconnects_after_a_partial_line_and_never_replays_a_press() {
 #[test]
 fn wrong_shape_invalidates_pinned_window_and_refs_until_explicit_reselection() {
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let server = thread::spawn(move || {
         let mut first = host.handshake();
         first.list();
@@ -365,11 +333,14 @@ fn unterminated_handshake_and_wrong_protocol_permanently_close_the_stream() {
             let mut peer = host.accept();
             peer.next("hello");
             peer.0.get_mut().write_all(reply.as_bytes()).unwrap();
-            peer.0
-                .get_ref()
-                .shutdown(std::net::Shutdown::Write)
-                .unwrap();
-            peer.closed();
+            peer.0.get_mut().flush().unwrap();
+            if reply.ends_with('\n') {
+                peer.closed();
+            } else {
+                // TransportStream does not expose shutdown(Shutdown::Write);
+                // drop the server end so the client observes EOF immediately.
+                drop(peer);
+            }
         });
         assert_eq!(client.hello().unwrap_err().code, "disconnected");
         assert_eq!(client.hello().unwrap_err().code, "disconnected");
@@ -381,10 +352,10 @@ fn unterminated_handshake_and_wrong_protocol_permanently_close_the_stream() {
 // acknowledged immediately, but its effect appears only on observation five.
 fn batch(lines: &[&str], success: bool, presses: u64) -> Vec<Value> {
     let host = Host::new();
-    let out = host.dir.join("out");
+    let out = host.dir.path().join("out");
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_gpui-pilot"))
-            .env("HOME", &host.dir)
+            .env("HOME", host.dir.path())
             .arg("--socket")
             .arg(&host.path)
             .args(["--method", "test_ui", "--batch"])
@@ -481,7 +452,7 @@ fn batch_requires_a_successful_check_after_final_input_and_stops_on_parse_errors
 #[test]
 fn watch_skips_token_noise_and_rejects_stale_cursors() {
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let server = thread::spawn(move || {
         let mut peer = host.handshake();
         let mut tick = 0;
@@ -583,9 +554,9 @@ fn trailing_bytes_after_newline_are_rejected_and_poison_connection() {
 
 #[test]
 fn lazy_session_recovers_after_temporary_enoent_when_server_starts() {
-    let dir = fresh_dir();
-    let path = dir.join("ui.sock");
-    let out = dir.join("out");
+    let dir = TempDir::new("pilot");
+    let path = dir.endpoint("ui.sock");
+    let out = dir.path().join("out");
     let mut session = LazySession::new(path, "test_ui", out);
 
     let failed = session.request(json!({"op":"windows"}));
@@ -635,10 +606,10 @@ fn batch_stops_on_mid_batch_disconnected_and_stale_ref_and_allows_wait_for_final
 
     // Stops mid-batch on disconnected without running subsequent press.
     let host = Host::new();
-    let out = host.dir.join("out");
+    let out = host.dir.path().join("out");
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_gpui-pilot"))
-            .env("HOME", &host.dir)
+            .env("HOME", host.dir.path())
             .arg("--socket")
             .arg(&host.path)
             .args(["--method", "test_ui", "--batch"])
@@ -692,7 +663,7 @@ fn snapshot_since_preserves_baseline_on_ready_false_timeout_and_select_window_in
     use std::sync::{atomic::AtomicU8, Arc};
 
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let phase = Arc::new(AtomicU8::new(0));
     let server_phase = Arc::clone(&phase);
 
@@ -837,7 +808,7 @@ fn external_pinned_window_close_requires_explicit_reselection_via_windows() {
     };
 
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let window_2_open = Arc::new(AtomicBool::new(true));
     let server = spawn_external_close_server(host, Arc::clone(&window_2_open));
 
@@ -878,7 +849,7 @@ fn observe_externally_closed_pinned_window_sets_selection_required() {
     };
 
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let window_2_open = Arc::new(AtomicBool::new(true));
     let server = spawn_external_close_server(host, Arc::clone(&window_2_open));
 
@@ -916,7 +887,7 @@ fn slow_idle_watch_keeps_connection_and_returns_reusable_revision() {
     // BUG-113. A 60 ms reply arriving on a 600 ms watch's final, short
     // read used to poison the connection even after four valid samples.
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let server = thread::spawn(move || {
         let mut peer = host.handshake();
         let mut slow = false;
@@ -1018,7 +989,7 @@ fn stale_ref_action_sends_guard_id_and_reports_rejected_outcome() {
     .is_err());
 
     let host = Host::new();
-    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.join("out"));
+    let mut session = LazySession::new(host.path.clone(), "test_ui", host.dir.path().join("out"));
     let server = thread::spawn(move || {
         let mut peer = host.handshake();
         let mut saw_click = false;

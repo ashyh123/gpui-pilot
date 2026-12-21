@@ -187,7 +187,7 @@ fn protocol_typeable_roles_include_multiline_and_search_but_not_password() {
 #[test]
 fn type_allows_multiline_and_search_inputs_implicitly_and_explicitly() {
     let dir = TempDir::new("gp-input-allow");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, state) = spawn_mock_host(socket.clone(), "multiline", false);
 
@@ -240,7 +240,7 @@ fn type_allows_multiline_and_search_inputs_implicitly_and_explicitly() {
 #[test]
 fn type_blocks_password_input_implicitly_and_explicitly_without_dispatching() {
     let dir = TempDir::new("gp-input-block");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, state) = spawn_mock_host(socket.clone(), "password", false);
 
@@ -289,7 +289,7 @@ fn type_blocks_password_input_implicitly_and_explicitly_without_dispatching() {
 #[test]
 fn cli_doctor_treats_multiline_text_input_as_interactive_control() {
     let dir = TempDir::new("gp-doc");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let (_server, _state) = spawn_mock_host(socket.clone(), "multiline", true);
 
     let output = Command::new(BIN)
@@ -324,7 +324,7 @@ fn cli_doctor_treats_multiline_text_input_as_interactive_control() {
 #[test]
 fn type_without_selector_reports_non_a11y_handle_actionably() {
     let dir = TempDir::new("gp-non-a11y-type");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let dispatched = Arc::new(Mutex::new(Vec::<Value>::new()));
     let dispatched_bg = Arc::clone(&dispatched);
