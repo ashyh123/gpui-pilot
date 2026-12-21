@@ -1034,3 +1034,36 @@ fn stale_ref_action_sends_guard_id_and_reports_rejected_outcome() {
     drop(session);
     server.join().unwrap();
 }
+
+#[test]
+fn hello_parses_optional_server_capabilities_and_defaults_for_legacy_server() {
+    for (hello_reply, expected_capture, expected_multi_subscriber) in [
+        (
+            json!({
+                "protocol": 1,
+                "channel": "cli",
+                "capabilities": {"capture": false, "multi_subscriber": true}
+            }),
+            false,
+            true,
+        ),
+        (json!({"protocol": 1, "channel": "cli"}), true, false),
+    ] {
+        let host = Host::new();
+        let mut client = SocketClient::connect(&host.path, "test_ui").unwrap();
+        assert!(client.capabilities().capture);
+        assert!(!client.capabilities().multi_subscriber);
+        let server = thread::spawn(move || {
+            let mut peer = host.accept();
+            let hello = peer.next("hello");
+            peer.reply(&hello, hello_reply);
+            peer.closed();
+        });
+        client.hello().unwrap();
+        let caps = client.capabilities();
+        assert_eq!(caps.capture, expected_capture);
+        assert_eq!(caps.multi_subscriber, expected_multi_subscriber);
+        drop(client);
+        server.join().unwrap();
+    }
+}

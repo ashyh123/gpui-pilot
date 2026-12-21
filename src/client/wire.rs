@@ -20,11 +20,28 @@ pub fn is_transport_error(err: &PilotError) -> bool {
     err.code == code::DISCONNECTED
 }
 
+/// Optional feature capabilities advertised by the server in `hello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServerCapabilities {
+    pub capture: bool,
+    pub multi_subscriber: bool,
+}
+
+impl Default for ServerCapabilities {
+    fn default() -> Self {
+        Self {
+            capture: true,
+            multi_subscriber: false,
+        }
+    }
+}
+
 /// Newline-delimited JSON-RPC client over a local IPC endpoint.
 pub struct SocketClient {
     path: PathBuf,
     stream: Option<TransportStream>,
     next_id: u64,
+    capabilities: ServerCapabilities,
     pub default_method: String,
 }
 
@@ -35,8 +52,13 @@ impl SocketClient {
             path: path.to_owned(),
             stream: Some(stream),
             next_id: 1,
+            capabilities: ServerCapabilities::default(),
             default_method: default_method.into(),
         })
+    }
+
+    pub fn capabilities(&self) -> ServerCapabilities {
+        self.capabilities
     }
 
     pub(super) fn reconnect(&self) -> Result<Self, PilotError> {
@@ -91,8 +113,12 @@ impl SocketClient {
                 }
                 Ok(result)
             });
-        if reply.as_ref().is_err_and(is_transport_error) {
-            self.invalidate();
+        match &reply {
+            Ok(result) if method == "hello" => {
+                self.capabilities = parse_capabilities(result);
+            }
+            Err(err) if is_transport_error(err) => self.invalidate(),
+            _ => {}
         }
         reply
     }
@@ -217,6 +243,19 @@ fn decode(bytes: &[u8], expected: u64) -> Result<Value, PilotError> {
     }
 }
 
+fn parse_capabilities(result: &Value) -> ServerCapabilities {
+    let mut caps = ServerCapabilities::default();
+    if let Some(obj) = result["capabilities"].as_object() {
+        if let Some(capture) = obj.get("capture").and_then(Value::as_bool) {
+            caps.capture = capture;
+        }
+        if let Some(multi_subscriber) = obj.get("multi_subscriber").and_then(Value::as_bool) {
+            caps.multi_subscriber = multi_subscriber;
+        }
+    }
+    caps
+}
+
 fn validate_ui(params: &Value, result: &Value) -> Result<(), PilotError> {
     match params["op"].as_str() {
         Some("list_windows") if !valid_listing(result) => {
@@ -228,7 +267,11 @@ fn validate_ui(params: &Value, result: &Value) -> Result<(), PilotError> {
         Some(op) if ACTIONS.contains(&op) => {
             if result["dispatched"] != true
                 || !result["frame"].is_u64()
-                || result.as_object().is_none_or(|obj| obj.len() != 2)
+                || !fields_match(result, |key, value| match key {
+                    "dispatched" | "frame" => true,
+                    "ext" => value.is_object(),
+                    _ => false,
+                })
             {
                 return Err(PilotError::disconnected("Invalid dispatch acknowledgement"));
             }
@@ -245,16 +288,20 @@ fn valid_listing(result: &Value) -> bool {
         return false;
     };
     let mut ids = HashSet::new();
-    result.as_object().is_some_and(|obj| obj.len() == 1)
-        && windows.iter().all(|window| {
-            window["window"].as_u64().is_some_and(|id| ids.insert(id))
-                && fields_match(window, |key, value| match key {
-                    "window" => true,
-                    "kind" | "title" => value.is_string(),
-                    "focused" | "active" => value.is_boolean(),
-                    _ => false,
-                })
-        })
+    fields_match(result, |key, value| match key {
+        "windows" => true,
+        "ext" => value.is_object(),
+        _ => false,
+    }) && windows.iter().all(|window| {
+        window["window"].as_u64().is_some_and(|id| ids.insert(id))
+            && fields_match(window, |key, value| match key {
+                "window" => true,
+                "kind" | "title" | "window_role" => value.is_string(),
+                "focused" | "active" => value.is_boolean(),
+                "ext" => value.is_object(),
+                _ => false,
+            })
+    })
 }
 
 fn fields_match(object: &Value, valid: fn(&str, &Value) -> bool) -> bool {
@@ -265,7 +312,11 @@ fn fields_match(object: &Value, valid: fn(&str, &Value) -> bool) -> bool {
 
 fn valid_observation(params: &Value, result: &Value) -> bool {
     if result["ready"] == false {
-        return result.as_object().is_some_and(|obj| obj.len() == 1);
+        return fields_match(result, |key, value| match key {
+            "ready" => true,
+            "ext" => value.is_object(),
+            _ => false,
+        });
     }
     let Some(nodes) = result["nodes"].as_array() else {
         return false;
@@ -278,7 +329,8 @@ fn valid_observation(params: &Value, result: &Value) -> bool {
         && (params["capture"] == true) == result["png"].is_string()
         && fields_match(result, |key, value| match key {
             "window" => value.is_u64(),
-            "state" => value.is_object(),
+            "state" | "ext" => value.is_object(),
+            "shell_regions" => value.is_array(),
             "layer" | "focus" | "png" => value.is_string(),
             "focus_state" => matches!(
                 value.as_str(),
@@ -307,6 +359,7 @@ fn valid_node(node: &Value) -> bool {
             "focused" | "clickable" | "hit" | "selected" | "expanded" | "disabled" => {
                 value.is_boolean()
             }
+            "ext" => value.is_object(),
             "children" => value
                 .as_array()
                 .is_some_and(|a| a.iter().all(Value::is_string)),
@@ -454,5 +507,170 @@ mod tests {
         assert!(is_transport_error(&err));
         assert!(err.message.contains("Oversized socket reply"));
         const { assert!(MAX_REPLY_BYTES >= 48 * 1024 * 1024) };
+    }
+
+    #[test]
+    fn parse_capabilities_reads_known_booleans_and_preserves_defaults() {
+        assert_eq!(
+            parse_capabilities(&json!({"protocol": 1})),
+            ServerCapabilities {
+                capture: true,
+                multi_subscriber: false,
+            }
+        );
+        assert_eq!(
+            parse_capabilities(&json!({
+                "protocol": 1,
+                "capabilities": {"capture": false, "multi_subscriber": true, "future_flag": true}
+            })),
+            ServerCapabilities {
+                capture: false,
+                multi_subscriber: true,
+            }
+        );
+        assert_eq!(
+            parse_capabilities(&json!({
+                "protocol": 1,
+                "capabilities": {"multi_subscriber": true}
+            })),
+            ServerCapabilities {
+                capture: true,
+                multi_subscriber: true,
+            }
+        );
+        for invalid in [
+            json!("bad"),
+            json!([]),
+            json!(null),
+            json!({"capture": "no", "multi_subscriber": 1}),
+        ] {
+            assert_eq!(
+                parse_capabilities(&json!({"protocol": 1, "capabilities": invalid})),
+                ServerCapabilities::default()
+            );
+        }
+    }
+
+    #[test]
+    fn forward_compatible_ext_window_role_and_shell_regions_preserve_strict_rejections() {
+        let list = json!({"op": "list_windows"});
+        let observe = json!({"op": "observe", "window": 2});
+        let press = json!({"op": "press"});
+
+        let listing_ext = json!({
+            "windows": [{
+                "window": 2,
+                "kind": "settings",
+                "window_role": "dialog",
+                "ext": {"workspace": 1}
+            }],
+            "ext": {"schema_rev": 2}
+        });
+        validate_ui(&list, &listing_ext).unwrap();
+
+        validate_ui(
+            &observe,
+            &json!({"ready": false, "ext": {"reason": "warming"}}),
+        )
+        .unwrap();
+
+        let frame_ext = json!({
+            "ready": true,
+            "window": 2,
+            "surface": 4,
+            "frame": 1,
+            "shell_regions": [{"id": "titlebar", "bounds": [0, 0, 800, 32]}],
+            "ext": {"compositor": "metal"},
+            "nodes": [{
+                "key": "a",
+                "id": "root",
+                "role": "Window",
+                "token": "tok",
+                "ext": {"layer_hint": "primary"}
+            }]
+        });
+        validate_ui(&observe, &frame_ext).unwrap();
+
+        validate_ui(
+            &press,
+            &json!({"dispatched": true, "frame": 1, "ext": {"coalesced": false}}),
+        )
+        .unwrap();
+
+        let non_objects = [json!("str"), json!([]), Value::Null, json!(true), json!(7)];
+        for bad in &non_objects {
+            assert!(
+                validate_ui(&list, &json!({"windows": [], "ext": bad})).is_err(),
+                "list ext={bad}"
+            );
+            assert!(
+                validate_ui(&list, &json!({"windows": [{"window": 2, "ext": bad}]})).is_err(),
+                "window ext={bad}"
+            );
+            assert!(
+                validate_ui(&observe, &json!({"ready": false, "ext": bad})).is_err(),
+                "observe not-ready ext={bad}"
+            );
+            let mut bad_frame = frame_ext.clone();
+            bad_frame["ext"] = bad.clone();
+            assert!(
+                validate_ui(&observe, &bad_frame).is_err(),
+                "observe ready ext={bad}"
+            );
+            let mut bad_node = frame_ext.clone();
+            bad_node["nodes"][0]["ext"] = bad.clone();
+            assert!(validate_ui(&observe, &bad_node).is_err(), "node ext={bad}");
+            assert!(
+                validate_ui(&press, &json!({"dispatched": true, "frame": 1, "ext": bad})).is_err(),
+                "ack ext={bad}"
+            );
+        }
+
+        for bad in [json!(1), json!(true), Value::Null, json!([]), json!({})] {
+            assert!(
+                validate_ui(
+                    &list,
+                    &json!({"windows": [{"window": 2, "window_role": bad}]})
+                )
+                .is_err(),
+                "window_role={bad}"
+            );
+        }
+
+        for bad in [json!(1), json!(true), Value::Null, json!("str"), json!({})] {
+            let mut bad_frame = frame_ext.clone();
+            bad_frame["shell_regions"] = bad.clone();
+            assert!(
+                validate_ui(&observe, &bad_frame).is_err(),
+                "shell_regions={bad}"
+            );
+        }
+
+        for (command, rejected) in [
+            (&list, json!({"windows": [], "nodes": [], "ext": {}})),
+            (&list, json!({"windows": [{"window": 2, "png": "secret"}]})),
+            (&list, json!({"windows": [], "extra": true})),
+            (&observe, json!({"ready": false, "token": "secret"})),
+            (&observe, json!({"ready": false, "nodes": []})),
+            (&observe, json!({"ready": false, "extra": true})),
+            (&press, json!({"dispatched": true, "frame": 1, "extra": 1})),
+            (
+                &press,
+                json!({"dispatched": true, "frame": 1, "token": "secret"}),
+            ),
+        ] {
+            assert!(
+                validate_ui(command, &rejected).is_err(),
+                "{command} {rejected}"
+            );
+        }
+
+        let mut leaked_token = frame_ext.clone();
+        leaked_token["token"] = json!("secret");
+        assert!(validate_ui(&observe, &leaked_token).is_err());
+
+        let mut leaked_png = frame_ext.clone();
+        leaked_png["png"] = json!("secret");
+        assert!(validate_ui(&observe, &leaked_png).is_err());
     }
 }

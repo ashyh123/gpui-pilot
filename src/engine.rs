@@ -319,6 +319,11 @@ fn observe_surface<H: UiReviewHost>(
     cx: &mut App,
     capture: bool,
 ) -> Result<CapturedFrame> {
+    if capture && !crate::supports_capture() {
+        return Err(PilotError::failed(
+            "Offscreen capture is not supported on this platform backend (capabilities.capture = false)",
+        ));
+    }
     let (layer, input) = match &surface.overlay {
         Some(ov) => (ov.layer, ov.window),
         None => (host.primary_layer(), surface.primary),

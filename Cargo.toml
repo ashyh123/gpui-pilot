@@ -15,7 +15,7 @@ path = "src/bin/gpui_pilot.rs"
 
 [features]
 default = []
-gpui = ["dep:gpui", "dep:gpui_platform_macos"]
+gpui = ["dep:gpui", "dep:gpui_platform_macos", "dep:gpui_platform_windows", "dep:gpui_platform_linux"]
 
 [dependencies]
 base64 = "0.22"
@@ -37,8 +37,16 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# Only a macOS application embedding the server needs the patched host.
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+# Only an application embedding the server needs the patched host.
 gpui = { version = "=0.3.0", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 # Enable the upstream offscreen image path without patching Metal or AppKit.
 gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["test-support", "runtime_shaders", "font-kit"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11", "test-support"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux = { version = "=0.3.0", default-features = false, features = ["test-support"], optional = true }

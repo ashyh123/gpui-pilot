@@ -79,7 +79,13 @@ pub fn env_server_config(
     Some((config, bg))
 }
 
-#[cfg_attr(not(all(target_os = "macos", feature = "gpui")), allow(dead_code))]
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
 fn env_server_config_from_env() -> Option<(ServerConfig, bool)> {
     let mut socket = std::env::var_os("GPUI_PILOT_SOCKET");
     let has_explicit_socket = socket
@@ -195,6 +201,10 @@ fn serve_connection(
                     "protocol": 1,
                     "server": "gpui-pilot",
                     "version": env!("CARGO_PKG_VERSION"),
+                    "capabilities": {
+                        "capture": crate::supports_capture(),
+                        "multi_subscriber": true,
+                    },
                 })),
             );
             continue;
@@ -355,7 +365,10 @@ impl Drop for UnixRpcServer {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "gpui"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    feature = "gpui"
+))]
 mod gpui_server {
     use super::*;
     use crate::engine::handle_request;
@@ -530,5 +543,8 @@ mod gpui_server {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "gpui"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    feature = "gpui"
+))]
 pub use gpui_server::{PilotServer, PilotServerBuilder, PilotServerHandle};

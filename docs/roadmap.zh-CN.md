@@ -43,8 +43,8 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 详细架构蓝图见 [Native Shell 与自动捕 Bug 架构设计](native-shell-roadmap.zh-CN.md)。
 
 - [x] **4.1 跨端传输与实例发现**：抽象 `src/transport/`（macOS/Linux 使用 Unix Domain Socket + peercred 鉴权；Windows 使用 Named Pipe + 同用户 ACL），同步跨端化 [src/discovery.rs](../src/discovery.rs) 与 `LazySession`。*（已在 macOS `96/96` 与 Devin Windows Server 2022 `x86_64-pc-windows-msvc` `95/95` 双端实机全绿通过，0 告警。）*
-- [ ] **4.2 平台后端解耦与能力协商**：移除 [src/lib.rs](../src/lib.rs) 与 [src/server.rs](../src/server.rs) 中硬编码的 `#[cfg(all(target_os = "macos", feature = "gpui"))]` 门控，在 [Cargo.toml](../Cargo.toml) 中按目标平台接入 `gpui_platform_{macos,linux,windows}`；握手协议增加能力声明（如 `capture: bool`），当某端离屏截图暂不可用时，仍可完整运行树观测与带护栏交互。
-- [ ] **4.3 多订阅时间线与可扩展协议（RT-05）**：解除 [src/timeline.rs](../src/timeline.rs) 每窗单订阅限制，并放宽 [src/client/wire.rs](../src/client/wire.rs) 对未知字段的硬断连策略，使 `--follow`、MCP 客户端与内嵌 Bug 捕捉插件可同时订阅事件流。
+- [x] **4.2 平台后端解耦与能力协商**：移除 [src/lib.rs](../src/lib.rs) 与 [src/server.rs](../src/server.rs) 中硬编码的 `#[cfg(all(target_os = "macos", feature = "gpui"))]` 门控，在 [Cargo.toml](../Cargo.toml) 中按目标平台接入 `gpui_platform_{macos,linux,windows}`；握手协议增加能力声明（如 `capture: bool`），当某端离屏截图暂不可用时，仍可完整运行树观测与带护栏交互。
+- [x] **4.3 多订阅时间线与可扩展协议（RT-05）**：解除 [src/timeline.rs](../src/timeline.rs) 每窗单订阅限制，并放宽 [src/client/wire.rs](../src/client/wire.rs) 对未知字段的硬断连策略，使 `--follow`、MCP 客户端与内嵌 Bug 捕捉插件可同时订阅事件流。
 - [ ] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。
 
 ## 第五阶段　Native Shell 适配与自动 Bug 捕捉插件

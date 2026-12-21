@@ -229,32 +229,88 @@ fn id(handle: AnyWindowHandle) -> u64 {
     handle.window_id().as_u64()
 }
 
+fn watch_matches<H: Copy + PartialEq>(
+    closed: bool,
+    primary: H,
+    overlay: Option<H>,
+    target: H,
+) -> bool {
+    !closed && (primary == target || overlay == Some(target))
+}
+
+fn any_active_watcher<H: Copy + PartialEq>(
+    entries: impl IntoIterator<Item = (bool, H, Option<H>)>,
+    target: H,
+) -> bool {
+    entries
+        .into_iter()
+        .any(|(closed, primary, overlay)| watch_matches(closed, primary, overlay, target))
+}
+
+fn matching_subscribers<H: Copy + PartialEq, T>(
+    entries: impl IntoIterator<Item = (bool, H, Option<H>, T)>,
+    target: H,
+) -> Vec<T> {
+    entries
+        .into_iter()
+        .filter_map(|(closed, primary, overlay, item)| {
+            watch_matches(closed, primary, overlay, target).then_some(item)
+        })
+        .collect()
+}
+
 fn listener(handle: AnyWindowHandle, enabled: bool, cx: &mut App) {
     let _ = handle.update(cx, |_, w, _| {
         w.set_ui_review_listener(enabled.then_some(on_event));
     });
 }
 
-fn watching(w: &Window, cx: &App) -> Option<Rc<Watch>> {
+fn sync_listener(handle: AnyWindowHandle, cx: &mut App) {
+    let enabled = cx.try_global::<Streams>().is_some_and(|streams| {
+        any_active_watcher(
+            streams
+                .0
+                .values()
+                .map(|s| (s.closed.get(), s.primary, s.overlay.get())),
+            handle,
+        )
+    });
+    listener(handle, enabled, cx);
+}
+
+fn watching_all(w: &Window, cx: &App) -> Vec<Rc<Watch>> {
+    let Some(streams) = cx.try_global::<Streams>() else {
+        return Vec::new();
+    };
     let handle = w.window_handle();
-    cx.try_global::<Streams>()?
-        .0
-        .values()
-        .find(|s| !s.closed.get() && (s.primary == handle || s.overlay.get() == Some(handle)))
-        .cloned()
+    matching_subscribers(
+        streams
+            .0
+            .values()
+            .map(|s| (s.closed.get(), s.primary, s.overlay.get(), s)),
+        handle,
+    )
+    .into_iter()
+    .cloned()
+    .collect()
 }
 
 fn on_event(w: &Window, input: Option<&PlatformInput>, cx: &mut App) {
-    if let Some(watch) = watching(w, cx) {
+    let watches = watching_all(w, cx);
+    if watches.is_empty() {
+        return;
+    }
+    // A stationary pointer may generate many move events. The draw hook
+    // independently reports actual hover transitions.
+    let skip_schedule = matches!(
+        input,
+        Some(PlatformInput::MouseMove(_) | PlatformInput::Scroll(_))
+    );
+    for watch in watches {
         if let Some(input) = input {
             watch.platform(w, input);
-            // A stationary pointer may generate many move events. The draw hook
-            // independently reports actual hover transitions.
-            if matches!(
-                input,
-                PlatformInput::MouseMove(_) | PlatformInput::Scroll(_)
-            ) {
-                return;
+            if skip_schedule {
+                continue;
             }
         }
         watch.schedule(cx);
@@ -318,10 +374,10 @@ impl Watch {
         let old = self.overlay.replace(next);
         if old != next {
             if let Some(handle) = old {
-                listener(handle, false, cx);
+                sync_listener(handle, cx);
             }
             if let Some(handle) = next {
-                listener(handle, true, cx);
+                sync_listener(handle, cx);
             }
             self.flush_scroll();
             self.pointer.take();
@@ -349,9 +405,9 @@ impl Watch {
 
     fn close(&self, cx: &mut App) {
         if !self.closed.replace(true) {
-            listener(self.primary, false, cx);
+            sync_listener(self.primary, cx);
             if let Some(overlay) = self.overlay.take() {
-                listener(overlay, false, cx);
+                sync_listener(overlay, cx);
             }
             self.flush_scroll();
             self.emit(id(self.primary), "closed", "gpui", json!({}));
@@ -515,11 +571,7 @@ pub fn request(
     if streams.get(&connection).is_some_and(|w| w.is_finished()) {
         streams.remove(&connection);
     }
-    if streams.contains_key(&connection)
-        || streams
-            .values()
-            .any(|s| !s.closed.get() && s.primary == surface.primary)
-    {
+    if streams.contains_key(&connection) {
         return reply(Err(PilotError::bad_request("Timeline already active")));
     }
     if surface.state["window_kind"] == "private"
@@ -552,7 +604,7 @@ pub fn request(
             }
         }
     }));
-    listener(watch.primary, true, cx);
+    sync_listener(watch.primary, cx);
     watch.observe(cx, true);
     if watch.previous.borrow().is_null() {
         disconnect(connection, cx);
@@ -715,17 +767,17 @@ fn pilot_rejected_data(op: &str, target_id: Option<&str>, reason: &str) -> Value
 }
 
 pub(crate) fn pilot(w: &Window, cx: &mut App, node: &Value, action: &str, key: Option<&Keystroke>) {
-    if let Some(watch) = watching(w, cx) {
-        let focused = key.and_then(|_| target(w, None));
-        let target = focused
-            .as_deref()
-            .unwrap_or_else(|| safe_id(node["id"].as_str().unwrap_or_default()));
-        emit_pilot(
-            &watch,
-            w,
-            cx,
-            json!({"action":action,"target":target,"key":key.and_then(shortcut)}),
-        );
+    let watches = watching_all(w, cx);
+    if watches.is_empty() {
+        return;
+    }
+    let focused = key.and_then(|_| target(w, None));
+    let target = focused
+        .as_deref()
+        .unwrap_or_else(|| safe_id(node["id"].as_str().unwrap_or_default()));
+    let data = json!({"action":action,"target":target,"key":key.and_then(shortcut)});
+    for watch in watches {
+        emit_pilot(&watch, w, cx, data.clone());
     }
 }
 
@@ -736,8 +788,13 @@ pub(crate) fn pilot_rejected(
     target_id: Option<&str>,
     reason: &str,
 ) {
-    if let Some(watch) = watching(w, cx) {
-        emit_pilot(&watch, w, cx, pilot_rejected_data(op, target_id, reason));
+    let watches = watching_all(w, cx);
+    if watches.is_empty() {
+        return;
+    }
+    let data = pilot_rejected_data(op, target_id, reason);
+    for watch in watches {
+        emit_pilot(&watch, w, cx, data.clone());
     }
 }
 
@@ -1029,5 +1086,54 @@ mod tests {
         assert!(events[1]["data"].get("value").is_none());
         assert_eq!(events[2]["seq"], 3);
         assert_eq!(events[2]["data"]["target"], "");
+    }
+
+    #[test]
+    fn multi_subscriber_matching_and_listener_refcounting() {
+        assert!(watch_matches(false, 1u64, None, 1));
+        assert!(watch_matches(false, 1u64, Some(10), 10));
+        assert!(!watch_matches(true, 1u64, Some(10), 1));
+        assert!(!watch_matches(true, 1u64, Some(10), 10));
+        assert!(!watch_matches(false, 1u64, Some(10), 2));
+
+        let entries = [
+            (false, 1u64, Some(10), "conn-1"),
+            (false, 1u64, Some(10), "conn-2"),
+            (true, 1u64, Some(10), "conn-closed"),
+            (false, 2u64, Some(10), "conn-overlay-only"),
+            (false, 3u64, None, "conn-other"),
+        ];
+
+        assert_eq!(matching_subscribers(entries, 1), vec!["conn-1", "conn-2"]);
+        assert_eq!(
+            matching_subscribers(entries, 10),
+            vec!["conn-1", "conn-2", "conn-overlay-only"]
+        );
+        assert_eq!(matching_subscribers(entries, 2), vec!["conn-overlay-only"]);
+        assert!(matching_subscribers(entries, 99).is_empty());
+
+        let state = |e: &[(bool, u64, Option<u64>, &str)]| {
+            e.iter().map(|&(closed, p, o, _)| (closed, p, o))
+        };
+        assert!(any_active_watcher(state(&entries), 1));
+        assert!(any_active_watcher(state(&entries), 10));
+        assert!(!any_active_watcher(state(&entries), 99));
+
+        // Closing one subscriber keeps the listener active while another remains.
+        let after_one_closed = [
+            (true, 1u64, Some(10), "conn-1"),
+            (false, 1u64, Some(10), "conn-2"),
+        ];
+        assert!(any_active_watcher(state(&after_one_closed), 1));
+        assert!(any_active_watcher(state(&after_one_closed), 10));
+
+        // Detaching overlay from the last subscriber observing it disables only the overlay.
+        let after_overlay_detached = [(true, 1u64, None, "conn-1"), (false, 1u64, None, "conn-2")];
+        assert!(any_active_watcher(state(&after_overlay_detached), 1));
+        assert!(!any_active_watcher(state(&after_overlay_detached), 10));
+
+        // Closing the final subscriber disables the primary listener.
+        let after_all_closed = [(true, 1u64, None, "conn-1"), (true, 1u64, None, "conn-2")];
+        assert!(!any_active_watcher(state(&after_all_closed), 1));
     }
 }
