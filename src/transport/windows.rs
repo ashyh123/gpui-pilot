@@ -132,7 +132,7 @@ impl SecurityDescriptor {
     }
 
     fn for_current_user_dir() -> io::Result<Self> {
-        Self::from_sddl_suffix("(OI)(CI)")
+        Self::from_sddl_suffix("OICI")
     }
 
     fn from_sddl_suffix(inheritance: &str) -> io::Result<Self> {
