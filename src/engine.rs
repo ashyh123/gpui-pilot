@@ -405,18 +405,25 @@ fn observe_surface<H: UiReviewHost>(
         }
     }
 
+    let mut value = json!({
+        "ready": true,
+        "window": surface.primary.window_id().as_u64(),
+        "surface": input.window_id().as_u64(),
+        "layer": layer,
+        "frame": frames.last(),
+        "focus": focus,
+        "focus_state": focus_state,
+        "nodes": nodes,
+        "state": surface.state,
+    });
+    let shell_regions = host.shell_regions(cx);
+    if !shell_regions.is_empty() {
+        value["shell_regions"] = serde_json::to_value(shell_regions)
+            .map_err(|e| PilotError::failed(format!("Failed to serialize shell_regions: {e}")))?;
+    }
+
     Ok(CapturedFrame {
-        value: json!({
-            "ready": true,
-            "window": surface.primary.window_id().as_u64(),
-            "surface": input.window_id().as_u64(),
-            "layer": layer,
-            "frame": frames.last(),
-            "focus": focus,
-            "focus_state": focus_state,
-            "nodes": nodes,
-            "state": surface.state,
-        }),
+        value,
         base: base_image,
         overlay: overlay_layer,
     })

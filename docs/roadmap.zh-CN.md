@@ -45,14 +45,14 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - [x] **4.1 跨端传输与实例发现**：抽象 `src/transport/`（macOS/Linux 使用 Unix Domain Socket + peercred 鉴权；Windows 使用 Named Pipe + 同用户 ACL），同步跨端化 [src/discovery.rs](../src/discovery.rs) 与 `LazySession`。*（已在 macOS `96/96` 与 Devin Windows Server 2022 `x86_64-pc-windows-msvc` `95/95` 双端实机全绿通过，0 告警。）*
 - [x] **4.2 平台后端解耦与能力协商**：移除 [src/lib.rs](../src/lib.rs) 与 [src/server.rs](../src/server.rs) 中硬编码的 `#[cfg(all(target_os = "macos", feature = "gpui"))]` 门控，在 [Cargo.toml](../Cargo.toml) 中按目标平台接入 `gpui_platform_{macos,linux,windows}`；握手协议增加能力声明（如 `capture: bool`），当某端离屏截图暂不可用时，仍可完整运行树观测与带护栏交互。
 - [x] **4.3 多订阅时间线与可扩展协议（RT-05）**：解除 [src/timeline.rs](../src/timeline.rs) 每窗单订阅限制，并放宽 [src/client/wire.rs](../src/client/wire.rs) 对未知字段的硬断连策略，使 `--follow`、MCP 客户端与内嵌 Bug 捕捉插件可同时订阅事件流。
-- [ ] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。
+- [ ] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。*（`scripts/verify-cross-platform.py --mode all` 已在 macOS `RUSTUP_TOOLCHAIN=1.100.0` 下 18/18 通过；Devin Windows Server 2022 报告待完成。）*
 
 ## 第五阶段　Native Shell 适配与自动 Bug 捕捉插件
 
-- [ ] **5.1 同仓分层插件边界（`gpui-pilot-shell`）**：将 Native Shell 语义适配与 Bug 捕捉检测器放在同仓独立分层 crate/模块中，基于 `gpui-pilot` 的稳定 trait 与事件流构建；聚焦 Guard 护栏、因果时间线与自动捕 Bug，不重复造 `nsh-testing`、`kittest` 等框架自带的 test runner。
-- [ ] **5.2 Native Shell 宿主协议扩展**：扩展 `UiReviewHost`（[src/host.rs](../src/host.rs)）与 [src/prompt.rs](../src/prompt.rs)，支持上报窗口角色（`primary` / `panel` / `modal`）、自定义标题栏/浮层元信息，以及非 GPUI 区域显式声明（内嵌 WebView、终端画布、OS 原生菜单/弹窗），避免自动化与检测误报。
-- [ ] **5.3 被动式“黑匣子”内嵌插件（`pilot-bug-capture`）**：作为可选的 debug/测试构建 feature 接入，关闭时热路径零开销；内置最近 N 步脱敏事件环形缓冲区、Rust `panic` hook 与壳层错误通道，首批落地 4 类高信噪比确定性检测器：（1）崩溃/未捕获异常关联、（2）焦点黑洞/弹窗逃逸、（3）可交互控件被遮挡或零尺寸（窄窗/DPI）、（4）死点击（Dead Click，带白名单并严格遵守 RT-03 观测者效应约束）。
-- [ ] **5.4 脱敏 Bug Bundle 导出与主动 AI 巡检 Skill**：触发异常时自动导出自包含脱敏产物（`summary.json`、`timeline.html`、最后一帧 PNG、可编辑的最小复现 `--batch` JSONL 草稿，严禁落盘密码与明文输入），并交付可在本地与 Devin 运行的 Native Shell MCP/Skill 巡检套件。
+- [x] **5.1 同仓分层插件边界（`gpui-pilot-shell`）**：将 Native Shell 语义适配与 Bug 捕捉检测器放在同仓独立分层 crate/模块中，基于 `gpui-pilot` 的稳定 trait 与事件流构建；聚焦 Guard 护栏、因果时间线与自动捕 Bug，不重复造 `nsh-testing`、`kittest` 等框架自带的 test runner。*（已落地 `crates/gpui-pilot-shell`，根 `Cargo.toml` 保留 `default-members = ["."]`。）*
+- [x] **5.2 Native Shell 宿主协议扩展**：扩展 `UiReviewHost`（[src/host.rs](../src/host.rs)）与 [src/prompt.rs](../src/prompt.rs)，支持上报窗口角色（`primary` / `panel` / `modal`）、自定义标题栏/浮层元信息，以及非 GPUI 区域显式声明（内嵌 WebView、终端画布、OS 原生菜单/弹窗），避免自动化与检测误报。*（已新增 `WindowRole`、`ShellRegion`、`RegionBounds`、`WindowInfo.window_role` 及 `UiReviewHost::shell_regions` 并接入 `observe_surface`。）*
+- [x] **5.3 被动式“黑匣子”内嵌插件（`pilot-bug-capture`）**：作为可选的 debug/测试构建 feature 接入，关闭时热路径零开销；内置最近 N 步脱敏事件环形缓冲区、Rust `panic` hook 与壳层错误通道，首批落地 4 类高信噪比确定性检测器：（1）崩溃/未捕获异常关联、（2）焦点黑洞/弹窗逃逸、（3）可交互控件被遮挡或零尺寸（窄窗/DPI）、（4）死点击（Dead Click，带白名单并严格遵守 RT-03 观测者效应约束）。
+- [x] **5.4 脱敏 Bug Bundle 导出与主动 AI 巡检 Skill**：触发异常时自动导出自包含脱敏产物（`summary.json`、`timeline.html`、最后一帧 PNG、可编辑的最小复现 `--batch` JSONL 草稿，严禁落盘密码与明文输入），并交付可在本地与 Devin 运行的 Native Shell MCP/Skill 巡检套件。*（已落地 `crates/gpui-pilot-shell/src/bundle.rs` 与 [skills/gpui-pilot-shell/SKILL.md](../skills/gpui-pilot-shell/SKILL.md)。）*
 
 ## 暂缓项与重启门控
 

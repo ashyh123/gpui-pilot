@@ -1603,6 +1603,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-pilot-shell"
+version = "0.1.2"
+dependencies = [
+ "gpui-pilot",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

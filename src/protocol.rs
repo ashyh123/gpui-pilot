@@ -101,6 +101,74 @@ pub enum Operation {
     },
 }
 
+/// High-level semantic role of a host window for Native Shell automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowRole {
+    Primary,
+    Panel,
+    Modal,
+}
+
+impl WindowRole {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Panel => "panel",
+            Self::Modal => "modal",
+        }
+    }
+}
+
+/// Kind of non-GPUI region hosted inside or alongside a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellRegionKind {
+    WebView,
+    Terminal,
+    NativeMenu,
+    NativeDialog,
+    Custom,
+}
+
+/// Axis-aligned logical bounds in window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RegionBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl RegionBounds {
+    /// Returns true when `(x, y)` lies inside `[x, x + width) × [y, y + height)`.
+    pub fn contains_point(&self, x: f64, y: f64) -> bool {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return false;
+        }
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    /// Returns true when two non-empty half-open bounds overlap.
+    pub fn intersects(&self, other: &RegionBounds) -> bool {
+        if self.width <= 0.0 || self.height <= 0.0 || other.width <= 0.0 || other.height <= 0.0 {
+            return false;
+        }
+        self.x < other.x + other.width
+            && self.x + self.width > other.x
+            && self.y < other.y + other.height
+            && self.y + self.height > other.y
+    }
+}
+
+/// Non-GPUI region exposed by a host window for exclusion and shell-aware checks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellRegion {
+    pub id: String,
+    pub kind: ShellRegionKind,
+    pub bounds: RegionBounds,
+}
+
 pub const ACTIONS: &[&str] = &[
     "hover", "click", "type", "press", "drag", "resize", "scroll",
 ];
@@ -1318,6 +1386,135 @@ mod tests {
                 serde_json::from_value::<ActionGuard>(invalid.clone()).is_err(),
                 "expected error for {invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn native_shell_types_round_trip_serde() {
+        for (role, expected) in [
+            (WindowRole::Primary, "primary"),
+            (WindowRole::Panel, "panel"),
+            (WindowRole::Modal, "modal"),
+        ] {
+            assert_eq!(role.as_str(), expected);
+            let encoded = serde_json::to_value(role).unwrap();
+            assert_eq!(encoded, json!(expected));
+            assert_eq!(serde_json::from_value::<WindowRole>(encoded).unwrap(), role);
+        }
+
+        for (kind, expected) in [
+            (ShellRegionKind::WebView, "web_view"),
+            (ShellRegionKind::Terminal, "terminal"),
+            (ShellRegionKind::NativeMenu, "native_menu"),
+            (ShellRegionKind::NativeDialog, "native_dialog"),
+            (ShellRegionKind::Custom, "custom"),
+        ] {
+            let encoded = serde_json::to_value(kind).unwrap();
+            assert_eq!(encoded, json!(expected));
+            assert_eq!(
+                serde_json::from_value::<ShellRegionKind>(encoded).unwrap(),
+                kind
+            );
+        }
+
+        let region = ShellRegion {
+            id: "webview-main".to_owned(),
+            kind: ShellRegionKind::WebView,
+            bounds: RegionBounds {
+                x: 10.0,
+                y: 20.5,
+                width: 800.0,
+                height: 600.0,
+            },
+        };
+        let encoded = serde_json::to_value(&region).unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "id": "webview-main",
+                "kind": "web_view",
+                "bounds": { "x": 10.0, "y": 20.5, "width": 800.0, "height": 600.0 }
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ShellRegion>(encoded).unwrap(),
+            region
+        );
+    }
+
+    #[test]
+    fn region_bounds_geometry_handles_edges_and_non_positive_dims() {
+        let rect = RegionBounds {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        assert!(rect.contains_point(10.0, 20.0));
+        assert!(rect.contains_point(50.0, 40.0));
+        assert!(rect.contains_point(109.999, 69.999));
+        // Half-open upper bounds are excluded.
+        assert!(!rect.contains_point(110.0, 40.0));
+        assert!(!rect.contains_point(50.0, 70.0));
+        assert!(!rect.contains_point(9.999, 40.0));
+        assert!(!rect.contains_point(50.0, 19.999));
+
+        let overlapping = RegionBounds {
+            x: 100.0,
+            y: 60.0,
+            width: 20.0,
+            height: 20.0,
+        };
+        assert!(rect.intersects(&overlapping));
+        assert!(overlapping.intersects(&rect));
+
+        let touching_right = RegionBounds {
+            x: 110.0,
+            y: 20.0,
+            width: 20.0,
+            height: 50.0,
+        };
+        assert!(!rect.intersects(&touching_right));
+        assert!(!touching_right.intersects(&rect));
+
+        let disjoint = RegionBounds {
+            x: 200.0,
+            y: 200.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        assert!(!rect.intersects(&disjoint));
+
+        for degenerate in [
+            RegionBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 0.0,
+                height: 50.0,
+            },
+            RegionBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 0.0,
+            },
+            RegionBounds {
+                x: 10.0,
+                y: 20.0,
+                width: -5.0,
+                height: 50.0,
+            },
+            RegionBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: -1.0,
+            },
+        ] {
+            assert!(!degenerate.contains_point(10.0, 20.0));
+            assert!(!degenerate.contains_point(8.0, 20.0));
+            assert!(!degenerate.intersects(&rect));
+            assert!(!rect.intersects(&degenerate));
         }
     }
 }
