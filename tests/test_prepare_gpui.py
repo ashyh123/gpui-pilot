@@ -2,10 +2,12 @@
 """Unit tests for scripts/prepare-gpui.py."""
 import hashlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -438,6 +440,97 @@ class CheckCargoTreeTests(unittest.TestCase):
                 rc = module.check_app(app_dir, config=config, run_cargo_tree=False)
             self.assertEqual(rc, 0)
             run_mock.assert_not_called()
+
+
+def _build_tar_gz(entries: list[tuple[str, bytes | None, bytes, str | None]]) -> bytes:
+    """Build an in-memory .tar.gz from (name, content_or_None, typeflag, linkname) tuples."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data, typeflag, linkname in entries:
+            info = tarfile.TarInfo(name=name)
+            info.type = typeflag
+            if linkname is not None:
+                info.linkname = linkname
+            if data is not None:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            else:
+                tar.addfile(info)
+    return buf.getvalue()
+
+
+class ExtractCrateSafelyTests(unittest.TestCase):
+    def test_strips_top_level_component_and_extracts_regular_files(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            (".", None, tarfile.DIRTYPE, None),
+            ("gpui-0.3.0", None, tarfile.DIRTYPE, None),
+            ("gpui-0.3.0/src", None, tarfile.DIRTYPE, None),
+            ("gpui-0.3.0/Cargo.toml", b'[package]\nname = "gpui"\n', tarfile.REGTYPE, None),
+            ("gpui-0.3.0/src/lib.rs", b"pub fn hello() {}\n", tarfile.REGTYPE, None),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "gpui"
+            module._extract_crate_safely(archive, dest)
+            self.assertEqual((dest / "Cargo.toml").read_bytes(), b'[package]\nname = "gpui"\n')
+            self.assertEqual((dest / "src" / "lib.rs").read_bytes(), b"pub fn hello() {}\n")
+            self.assertFalse((dest / "gpui-0.3.0").exists())
+
+    def test_rejects_dot_dot_traversal(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("gpui-0.3.0/../escape.txt", b"evil", tarfile.REGTYPE, None),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "gpui"
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, dest)
+            self.assertFalse((Path(tmp) / "escape.txt").exists())
+
+    def test_rejects_absolute_path(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("/tmp/evil.txt", b"evil", tarfile.REGTYPE, None),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, Path(tmp) / "gpui")
+
+    def test_rejects_windows_drive_prefix(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("C:/evil.txt", b"evil", tarfile.REGTYPE, None),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, Path(tmp) / "gpui")
+
+    def test_rejects_symlink_member(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("gpui-0.3.0/link", None, tarfile.SYMTYPE, "/etc/passwd"),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, Path(tmp) / "gpui")
+
+    def test_rejects_hardlink_member(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("gpui-0.3.0/hardlink", None, tarfile.LNKTYPE, "gpui-0.3.0/Cargo.toml"),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, Path(tmp) / "gpui")
+
+    def test_rejects_fifo_member(self) -> None:
+        module = _load_prepare_module()
+        archive = _build_tar_gz([
+            ("gpui-0.3.0/pipe", None, tarfile.FIFOTYPE, None),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                module._extract_crate_safely(archive, Path(tmp) / "gpui")
 
 
 if __name__ == "__main__":
