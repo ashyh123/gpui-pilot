@@ -5,11 +5,11 @@ use gpui_pilot::discovery::{self, InstanceRecord};
 use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
 use gpui_pilot::protocol::{code, PilotError};
+use gpui_pilot::transport::{diagnose_endpoint, EndpointDiagnosis};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::io::{self, BufRead, Write};
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -701,29 +701,24 @@ fn emit_error(json_mode: bool, msg: &str) {
 }
 
 fn connect_diagnostic(socket: &Path, err: &PilotError) -> String {
-    match std::fs::symlink_metadata(socket) {
-        Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => format!(
+    match diagnose_endpoint(socket) {
+        EndpointDiagnosis::Missing => format!(
             "cannot reach {}: {err}\n\
              hint: socket file does not exist. Check that the target GPUI app is running \
              (debug build with `--features pilot`), GPUI_PILOT_SOCKET matches the app's socket path, \
              and PilotServerHandle was not dropped (note: release builds keep the socket closed).",
             socket.display()
         ),
-        Err(_) => format!(
-            "cannot reach {}: {err}\n\
-             hint: verify the socket path, permissions, and that the target GPUI app is running \
-             with `--features pilot`.",
-            socket.display()
-        ),
-        Ok(meta) if !meta.file_type().is_socket() => format!(
+        EndpointDiagnosis::NotEndpoint => format!(
             "cannot reach {}: {err}\n\
              hint: path exists as a non-socket file, directory, or symlink. Point `--socket` or \
              GPUI_PILOT_SOCKET at the app's Unix socket path instead.",
             socket.display()
         ),
-        Ok(_) => {
+        EndpointDiagnosis::Other => {
             let err_str = err.to_string();
             if err_str.contains("Permission denied")
+                || err_str.contains("Access is denied")
                 || err_str.contains("EACCES")
                 || err_str.contains("EPERM")
             {

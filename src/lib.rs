@@ -4,16 +4,18 @@
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 use gpui_platform_macos as _;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod client;
 pub mod compositor;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod discovery;
 pub mod locator;
 pub mod mcp;
 pub mod protocol;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod server;
+#[cfg(any(unix, windows))]
+pub mod transport;
 
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub mod engine;
@@ -34,5 +36,5 @@ pub use prompt::install_prompt_builder;
 pub use protocol::{code, PilotError};
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub use server::{PilotServer, PilotServerBuilder, PilotServerHandle};
-#[cfg(unix)]
-pub use server::{ServerConfig, UnixRpcServer};
+#[cfg(any(unix, windows))]
+pub use server::{RpcServer, ServerConfig, UnixRpcServer};

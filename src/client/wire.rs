@@ -2,11 +2,11 @@
 //! resynchronize: a timed-out request may have already dispatched an action.
 
 use crate::protocol::{code, PilotError, ACTIONS};
+use crate::transport::TransportStream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,18 +20,17 @@ pub fn is_transport_error(err: &PilotError) -> bool {
     err.code == code::DISCONNECTED
 }
 
-/// Newline-delimited JSON-RPC client over a local Unix domain socket.
+/// Newline-delimited JSON-RPC client over a local IPC endpoint.
 pub struct SocketClient {
     path: PathBuf,
-    stream: Option<UnixStream>,
+    stream: Option<TransportStream>,
     next_id: u64,
     pub default_method: String,
 }
 
 impl SocketClient {
     pub fn connect(path: &Path, default_method: impl Into<String>) -> Result<Self, PilotError> {
-        let stream = UnixStream::connect(path)
-            .map_err(|e| PilotError::disconnected(format!("connect {}: {e}", path.display())))?;
+        let stream = TransportStream::connect(path)?;
         Ok(Self {
             path: path.to_owned(),
             stream: Some(stream),
@@ -131,7 +130,7 @@ fn remaining(deadline: Instant) -> Result<Duration, PilotError> {
 }
 
 fn exchange(
-    mut stream: &UnixStream,
+    mut stream: &TransportStream,
     mut request: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, PilotError> {

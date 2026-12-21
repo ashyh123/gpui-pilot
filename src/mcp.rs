@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::client::{LazySession, Session};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -557,7 +557,7 @@ where
 }
 
 /// Handle a single MCP JSON-RPC 2.0 request. Returns `None` for notifications.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     if method == "tools/call" && session.is_none() {
@@ -577,7 +577,7 @@ pub fn handle_message(msg: Value, mut session: Option<&mut Session>) -> Option<V
 
 /// Handle a single MCP JSON-RPC 2.0 request backed by a lazily connecting session.
 /// Connection failures are reported in `tools/call` with `isError: true` so the server stays alive.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn handle_message_lazy(msg: Value, lazy: &mut LazySession) -> Option<Value> {
     let out_dir = lazy.out_dir().to_path_buf();
     handle_message_with_out_dir(msg, Some(out_dir.as_path()), |cmd| lazy.request(cmd))
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(error["error"]["code"], -32602);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn mcp_ping_and_lazy_missing_socket() {
         let ping =

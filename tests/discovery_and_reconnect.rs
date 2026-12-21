@@ -9,6 +9,7 @@ use gpui_pilot::discovery::{
 };
 use gpui_pilot::protocol::PilotError;
 use gpui_pilot::server::{env_server_config, ServerConfig, UnixRpcServer};
+use gpui_pilot::transport;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
@@ -156,6 +157,10 @@ fn server_auto_registers_with_private_permissions_and_cleans_up_on_drop() {
     let discovered = discover_instances();
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].pid, std::process::id());
+    assert_eq!(
+        discovered[0].user.as_deref(),
+        Some(transport::current_user_key().as_str())
+    );
     assert_eq!(discovered[0].socket, sock);
     assert_eq!(discovered[0].method, "pilot");
 
@@ -184,10 +189,11 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
     fs::create_dir_all(&reg).unwrap();
     let _env = RegistryGuard::set(&reg);
 
-    // Dead PID with nonexistent socket.
+    // Dead PID with nonexistent socket (omits optional `user` field for legacy compatibility).
     let dead_rec = InstanceRecord {
         pid: 999_999,
-        uid: unsafe { libc::geteuid() },
+        uid: transport::current_user_id(),
+        user: None,
         app: "dead-app".to_owned(),
         socket: dir.path().join("dead.sock"),
         method: "pilot".to_owned(),
@@ -199,7 +205,8 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
     // Live PID (self) but socket path is missing / not a socket.
     let stale_rec = InstanceRecord {
         pid: std::process::id(),
-        uid: unsafe { libc::geteuid() },
+        uid: transport::current_user_id(),
+        user: None,
         app: "stale-app".to_owned(),
         socket: dir.path().join("missing.sock"),
         method: "pilot".to_owned(),
@@ -216,9 +223,23 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
     let live_sock = dir.path().join("live.sock");
     let server = spawn_mock_ui_server(live_sock.clone(), "live", 1);
 
+    // Record pointing at the live server with matching uid but a different user key.
+    let other_user_rec = InstanceRecord {
+        pid: std::process::id(),
+        uid: transport::current_user_id(),
+        user: Some("other-user".to_owned()),
+        app: "other-user-app".to_owned(),
+        socket: live_sock.clone(),
+        method: "pilot".to_owned(),
+        started_at_ms: 3,
+    };
+    let other_user_path = reg.join("other-user.json");
+    fs::write(&other_user_path, serde_json::to_vec(&other_user_rec).unwrap()).unwrap();
+
     let live = discover_instances();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].socket, live_sock);
+    assert_ne!(live[0].app, "other-user-app");
 
     assert!(!dead_path.exists(), "dead PID record should be removed");
     assert!(
@@ -226,6 +247,10 @@ fn dead_pid_and_stale_socket_records_are_pruned_automatically() {
         "missing socket record should be removed"
     );
     assert!(!corrupt_path.exists(), "corrupt record should be removed");
+    assert!(
+        other_user_path.exists(),
+        "other user's record should be skipped, not deleted"
+    );
 
     drop(server);
 }
