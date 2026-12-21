@@ -189,3 +189,22 @@
 2. **Python 自动探测说明**：明确安装 `brew install python@3.12` 后 `python3` 仍可能打印系统 3.9（属正常现象），脚本会自动查找 `python3.12` / `python3.11`，也支持 `PYTHON=/path/to/python3.12`。
 3. **Cargo registry 措辞修正**：准确说明补丁只应用于 `target/` 下的副本，Cargo registry 源码与其他仓库不会被修改（Cargo 仍照常下载依赖到默认缓存目录）。
 4. **PNG / `report.md` / `Artifacts:` 说明与路径打印**：不再表述为在 `timeline.html` 内查看 PNG，改为明确 PNG、`report.md`、`steps.json` 与 `timeline.*` 均位于同一输出目录（`report.md` 链接已捕获 PNG），并在 `scripts/demo-race.sh` 与 `examples/demo-app/smoke.sh` 末尾打印 `Report:`（若存在）与 `Artifacts:` 目录路径。
+
+---
+
+## 外部开源应用实测与上游 PR（2026-12-21）
+
+在 `feat/pilot-phase4-transport`（基于 `e0fb1df`）上，对 3 个活跃的官方 `gpui 0.3.0` / `gpui-kit 1.0` 开源桌面应用完成隔离实机验证（均一次编译通过，接入仅需 `Cargo.toml` +2 行与入口文件 +10–16 行）：
+
+| 应用 | Commit / 技术栈 | 主要发现 | 后续动作 |
+| --- | --- | --- | --- |
+| `Y-ASLant/ElegantClipboard` | `efd0613` · `gpui-kit 1.0.0` + `0.13` bridge | 引导页 Step 2/4 垂直文字裁切；macOS 提示硬编码 `Ctrl+Alt+Z` / `Ctrl + wheel` | 已提交修复 PR：[Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215)（184 passed, 0 failed） |
+| `udvlp/UmlCraft` | `f249ff6` · `gpui-kit 1.0` | `Button#find` / `zoom-reset` 视觉 `⌘` 与 A11y `Ctrl` 不一致；Properties 文本框与 split ribbon 下拉菜单缺无障碍标签 | 已提交修复 PR：[udvlp/UmlCraft#128](https://github.com/udvlp/UmlCraft/pull/128)（100 passed, 0 failed） |
+| `carlosxfelipe/files` | `34bdf6a` · 纯 `gpui 0.3.0`（无 `gpui-kit`） | 83 处 `.id()` 但 0 个 AccessKit 节点；`420×600` 顶栏重叠裁切；触发 macOS 后台 `10ms` 轮询间歇超时 | 已据此修复 `gpui-pilot` 本身（见下），暂未对外提 PR |
+
+### 同期在 `gpui-pilot` 落地的 P0 修复（`72dd27e`）
+
+1. **事件驱动 `WakeQueue` 替代 `10ms` 后台轮询**（`src/server.rs`）：消除 macOS App Nap 导致的 3–8s 回复超时；在 `files` 实机 `GPUI_PILOT_BACKGROUND=1` 复测中 5 条连续命令耗时均降至 **0.165s–0.265s**，0 超时。
+2. **`type_into` 自动聚焦未聚焦输入框**（`src/client.rs`）：唯一匹配且非密码/未禁用/可命中的可输入控件先自动点击聚焦再输入（保留 `PasswordInput` 拦截）。
+3. **POSIX 下放行 `/tmp` 路径**（`scripts/prepare-gpui.py`）：解决 macOS `tempfile.gettempdir()` 为 `/var/folders/.../T` 时 `--check` / `--cache` 拒绝 `/private/tmp` 的问题。
+4. **`doctor` 仅根节点告警、`snapshot` stdout 刷新与提示修正**（`src/bin/gpui_pilot.rs`）：`node_count == 1` 且仅 `Window` 根节点时显式告警；`snapshot` 后立即 flush stdout 避免与 stderr `hint:` 交错；连接提示补充 `` `gpui-pilot` with `features = ["gpui"]` ``。
