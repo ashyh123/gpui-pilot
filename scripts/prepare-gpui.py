@@ -48,12 +48,14 @@ def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
     if Path(real_str).is_symlink():
         raise ValueError(f"Invalid {label} path: symlinks are not allowed ({real_str})")
     norm_real = os.path.normcase(real_str)
-    allowed_bases = (
+    allowed_bases = [
         os.path.normcase(os.path.realpath(os.getcwd())),
         os.path.normcase(os.path.realpath(ROOT)),
         os.path.normcase(os.path.realpath(tempfile.gettempdir())),
         os.path.normcase(os.path.realpath(Path.home())),
-    )
+    ]
+    if os.name == "posix" and os.path.isdir("/tmp"):
+        allowed_bases.append(os.path.normcase(os.path.realpath("/tmp")))
     if not any(
         norm_real == base or norm_real.startswith(base if base.endswith(os.sep) else base + os.sep)
         for base in allowed_bases

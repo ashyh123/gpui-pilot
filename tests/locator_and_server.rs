@@ -520,3 +520,119 @@ fn env_server_config_parses_socket_method_and_background() {
     .expect("socket should yield config");
     assert_eq!(cfg.method, "pilot");
 }
+
+#[test]
+fn type_into_autofocuses_unfocused_input_and_rejects_password_without_click() {
+    use std::sync::{Arc, Mutex};
+
+    struct State {
+        frame: u64,
+        focused_input: bool,
+        value: String,
+        ops: Vec<String>,
+    }
+
+    let dir = TempDir::new("gp-type-autofocus");
+    let sock = dir.endpoint("autofocus.sock");
+    let state = Arc::new(Mutex::new(State {
+        frame: 1,
+        focused_input: false,
+        value: String::new(),
+        ops: Vec::new(),
+    }));
+    let state_srv = Arc::clone(&state);
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        let mut st = state_srv.lock().unwrap();
+        let op = params.get("op").and_then(Value::as_str).unwrap_or("");
+        match op {
+            "list_windows" => respond(Ok(json!({
+                "windows": [{ "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }]
+            }))),
+            "observe" => {
+                let inp_tok = format!("tok-inp-{}", st.focused_input);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": 100,
+                    "surface": 100,
+                    "layer": "primary",
+                    "frame": st.frame,
+                    "focus": "control",
+                    "focus_state": "a11y_node",
+                    "state": { "value": st.value },
+                    "nodes": [
+                        {
+                            "key": "1", "id": "window", "name": "Main", "role": "Window",
+                            "bounds": [0, 0, 800, 600], "focused": false, "clickable": false,
+                            "hit": false, "token": "tok-win", "children": ["2", "3"]
+                        },
+                        {
+                            "key": "2", "id": "search", "name": "Search", "role": "TextInput",
+                            "value": st.value, "bounds": [20, 20, 200, 32],
+                            "focused": st.focused_input, "clickable": true,
+                            "hit": true, "token": inp_tok, "children": []
+                        },
+                        {
+                            "key": "3", "id": "pwd", "name": "Password", "role": "PasswordInput",
+                            "bounds": [20, 70, 200, 32], "focused": false,
+                            "clickable": true, "hit": true, "token": "tok-pwd", "children": []
+                        }
+                    ]
+                })));
+            }
+            "click" => {
+                let ack_frame = st.frame;
+                st.ops.push("click".to_owned());
+                st.focused_input = true;
+                st.frame += 1;
+                respond(Ok(json!({ "dispatched": true, "frame": ack_frame })));
+            }
+            "type" => {
+                if !st.focused_input {
+                    respond(Err(PilotError::bad_request("Focus a plain text input first")));
+                    return;
+                }
+                let ack_frame = st.frame;
+                st.ops.push("type".to_owned());
+                st.value = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                st.frame += 1;
+                respond(Ok(json!({ "dispatched": true, "frame": ack_frame })));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unexpected op: {other}")))),
+        }
+    })
+    .expect("bind autofocus mock");
+
+    let client = SocketClient::connect(&sock, "pilot").expect("connect");
+    let mut session = Session::new(client, dir.path().join("out")).expect("session");
+    session.snapshot().expect("initial snapshot");
+
+    // 1. PasswordInput must be rejected without clicking.
+    let err = session
+        .type_into(&Locator::id("pwd"), "secret")
+        .unwrap_err();
+    assert!(
+        err.message.contains("PasswordInput"),
+        "unexpected password error: {err}"
+    );
+    assert!(
+        state.lock().unwrap().ops.is_empty(),
+        "PasswordInput must not dispatch click or type"
+    );
+
+    // 2. Unfocused TextInput auto-clicks to focus, refreshes, and types in one call.
+    session
+        .type_into(&Locator::id("search"), "hello")
+        .expect("type_into unfocused input");
+    let st = state.lock().unwrap();
+    assert_eq!(st.ops, vec!["click", "type"]);
+    assert_eq!(st.value, "hello");
+}

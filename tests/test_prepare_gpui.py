@@ -58,6 +58,22 @@ class PrepareGpuiPythonVersionTests(unittest.TestCase):
 
 
 class PrepareGpuiPathValidationTests(unittest.TestCase):
+    def test_accepts_tmp_dir_on_posix_and_still_rejects_etc_and_traversal(self) -> None:
+        if os.name != "posix":
+            self.skipTest("POSIX-only /tmp check")
+        mod = _load_prepare_module()
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            with (
+                mock.patch.object(os, "getcwd", return_value=str(ROOT)),
+                mock.patch.object(tempfile, "gettempdir", return_value=str(ROOT)),
+            ):
+                resolved = mod._validate_path_value(tmp, "--cache")
+                self.assertEqual(resolved, Path(os.path.realpath(tmp)))
+                with self.assertRaises(ValueError):
+                    mod._validate_path_value("/etc", "--cache")
+                with self.assertRaises(ValueError):
+                    mod._validate_path_value(os.path.join(tmp, "..", "etc"), "--cache")
+
     def test_rejects_archive_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

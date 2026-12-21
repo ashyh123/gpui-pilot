@@ -999,6 +999,60 @@ fn doctor_warns_on_empty_ui_tree() {
     );
 }
 
+#[test]
+fn doctor_warns_on_root_only_ui_tree() {
+    let dir = TempDir::new("gp-cli-doc-root-only");
+    let sock = dir.endpoint("doc-root-only.sock");
+    let _server = spawn_mock_host_with_nodes(
+        sock.clone(),
+        json!([{
+            "key": "1",
+            "id": "window",
+            "role": "Window",
+            "name": "Files",
+            "bounds": [0, 0, 980, 621],
+            "focused": true,
+            "clickable": false,
+            "hit": false,
+            "token": "tok-win",
+            "children": []
+        }]),
+    );
+    let sock_s = sock.to_str().unwrap();
+
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        stderr_str(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    assert_eq!(parsed["node_count"], 1);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("only the root Window node")),
+        "expected root-only warning in JSON, got: {parsed}"
+    );
+
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(
+        text_out.status.success(),
+        "stderr: {}",
+        stderr_str(&text_out)
+    );
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: observe returned only the root Window node (0 child controls)"),
+        "expected root-only warning in text output, got:\n{text}"
+    );
+}
+
 fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) -> Output {
     let mut child = Command::new(BIN)
         .args([

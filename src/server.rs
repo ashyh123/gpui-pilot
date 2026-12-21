@@ -453,44 +453,32 @@ mod gpui_server {
                 cx.begin_background_ui_review();
             }
 
-            let (tx, rx) = std::sync::mpsc::channel::<ScopedRequest>();
+            let (tx, rx) = wake_queue::<ScopedRequest>();
             let server = UnixRpcServer::bind_scoped(self.config, move |message| {
-                let _ = tx.send(message);
+                tx.send(message);
             })?;
 
             let host = Arc::new(host);
-            let pump_task = cx.spawn(async move |cx| loop {
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok((connection, Some((params, respond)))) => {
-                            let host_ref = Arc::clone(&host);
-                            cx.update(|cx| {
-                                if params["op"] == "timeline" {
-                                    crate::timeline::request(
-                                        connection, host_ref, params, cx, respond,
-                                    );
-                                } else {
-                                    handle_request(host_ref.as_ref(), params, cx, respond);
-                                }
-                            });
-                        }
-                        Ok((connection, None)) => {
-                            cx.update(|cx| crate::timeline::disconnect(connection, cx))
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
+            let pump_task = cx.spawn(async move |cx| {
+                while let Some(batch) = rx.recv_batch().await {
+                    for (connection, req) in batch {
+                        match req {
+                            Some((params, respond)) => {
+                                let host_ref = Arc::clone(&host);
+                                cx.update(|cx| {
+                                    if params["op"] == "timeline" {
+                                        crate::timeline::request(
+                                            connection, host_ref, params, cx, respond,
+                                        );
+                                    } else {
+                                        handle_request(host_ref.as_ref(), params, cx, respond);
+                                    }
+                                });
+                            }
+                            None => cx.update(|cx| crate::timeline::disconnect(connection, cx)),
                         }
                     }
                 }
-                if disconnected {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
             });
 
             Ok(PilotServerHandle {
@@ -548,3 +536,258 @@ mod gpui_server {
     feature = "gpui"
 ))]
 pub use gpui_server::{PilotServer, PilotServerBuilder, PilotServerHandle};
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeState<T> {
+    queue: std::collections::VecDeque<T>,
+    closed: bool,
+    waker: Option<std::task::Waker>,
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeSenderInner<T> {
+    state: Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+impl<T> Drop for WakeSenderInner<T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeSender<T> {
+    inner: Arc<WakeSenderInner<T>>,
+}
+
+impl<T> Clone for WakeSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+impl<T> WakeSender<T> {
+    fn send(&self, item: T) {
+        let waker = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.closed {
+                return;
+            }
+            guard.queue.push_back(item);
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeReceiver<T> {
+    state: Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+impl<T> WakeReceiver<T> {
+    fn recv_batch(&self) -> RecvBatch<'_, T> {
+        RecvBatch { state: &self.state }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct RecvBatch<'a, T> {
+    state: &'a Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+impl<T> std::future::Future for RecvBatch<'_, T> {
+    type Output = Option<Vec<T>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.queue.is_empty() {
+            let batch: Vec<T> = guard.queue.drain(..).collect();
+            return std::task::Poll::Ready(Some(batch));
+        }
+        if guard.closed {
+            return std::task::Poll::Ready(None);
+        }
+        let needs_update = guard
+            .waker
+            .as_ref()
+            .is_none_or(|existing| !existing.will_wake(cx.waker()));
+        if needs_update {
+            guard.waker = Some(cx.waker().clone());
+        }
+        std::task::Poll::Pending
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+fn wake_queue<T>() -> (WakeSender<T>, WakeReceiver<T>) {
+    let state = Arc::new(std::sync::Mutex::new(WakeState {
+        queue: std::collections::VecDeque::new(),
+        closed: false,
+        waker: None,
+    }));
+    let sender = WakeSender {
+        inner: Arc::new(WakeSenderInner {
+            state: Arc::clone(&state),
+        }),
+    };
+    let receiver = WakeReceiver { state };
+    (sender, receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wake_queue;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct FlagWaker {
+        pair: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            let (lock, cvar) = &*self.pair;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+    }
+
+    fn make_waker() -> (Waker, Arc<(Mutex<bool>, Condvar)>) {
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let waker = Waker::from(Arc::new(FlagWaker {
+            pair: Arc::clone(&pair),
+        }));
+        (waker, pair)
+    }
+
+    #[test]
+    fn wake_queue_wakes_pending_receiver_from_other_thread() {
+        let (tx, rx) = wake_queue::<u32>();
+        let (waker, flag) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = pin!(rx.recv_batch());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+
+        let start = Instant::now();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            tx.send(42);
+        });
+
+        let (lock, cvar) = &*flag;
+        let guard = lock.lock().unwrap();
+        let (guard, timeout) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(2), |woken| !*woken)
+            .unwrap();
+        assert!(!timeout.timed_out() && *guard);
+        drop(guard);
+        handle.join().unwrap();
+
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(Some(vec![42])));
+    }
+
+    #[test]
+    fn wake_queue_drains_multiple_items_in_fifo_order() {
+        let (tx, rx) = wake_queue::<&str>();
+        tx.send("first");
+        tx.send("second");
+        tx.send("third");
+        drop(tx);
+
+        let (waker, _) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert_eq!(
+            pin!(rx.recv_batch()).poll(&mut cx),
+            Poll::Ready(Some(vec!["first", "second", "third"]))
+        );
+        assert_eq!(pin!(rx.recv_batch()).poll(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn wake_queue_closes_only_after_last_sender_drops_and_wakes_receiver() {
+        let (tx1, rx) = wake_queue::<u8>();
+        let tx2 = tx1.clone();
+        let (waker, flag) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = pin!(rx.recv_batch());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+
+        drop(tx1);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!*flag.0.lock().unwrap());
+
+        drop(tx2);
+        assert!(*flag.0.lock().unwrap());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+}
