@@ -22,9 +22,9 @@ use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL,
+    EqualSid, GetSecurityDescriptorDacl, GetTokenInformation, TokenOwner, TokenUser, ACL,
     DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, GetFileAttributesW, ReadFile, WriteFile, CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY,
@@ -215,21 +215,25 @@ fn is_pipe_path(path: &Path) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
 }
 
-fn open_token_user_buf(token: &OwnedHandle) -> io::Result<Vec<u64>> {
+fn open_token_info_buf(
+    token: &OwnedHandle,
+    class: windows_sys::Win32::Security::TOKEN_INFORMATION_CLASS,
+    min_size: usize,
+) -> io::Result<Vec<u64>> {
     let mut needed: u32 = 0;
     unsafe {
-        GetTokenInformation(token.raw(), TokenUser, ptr::null_mut(), 0, &mut needed);
+        GetTokenInformation(token.raw(), class, ptr::null_mut(), 0, &mut needed);
     }
     if needed == 0 {
         return Err(last_os_error());
     }
-    // Align buffer as u64 so casting to TOKEN_USER is always properly aligned.
+    // Align buffer as u64 so casting to TOKEN_USER/TOKEN_OWNER is always properly aligned.
     let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
     let mut buf = vec![0u64; words];
     let ok = unsafe {
         GetTokenInformation(
             token.raw(),
-            TokenUser,
+            class,
             buf.as_mut_ptr().cast(),
             (words * std::mem::size_of::<u64>()) as u32,
             &mut needed,
@@ -238,13 +242,21 @@ fn open_token_user_buf(token: &OwnedHandle) -> io::Result<Vec<u64>> {
     if ok == 0 {
         return Err(last_os_error());
     }
-    if (needed as usize) < std::mem::size_of::<TOKEN_USER>() {
+    if (needed as usize) < min_size {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "TOKEN_USER buffer smaller than struct size",
+            "token information buffer smaller than struct size",
         ));
     }
     Ok(buf)
+}
+
+fn open_token_user_buf(token: &OwnedHandle) -> io::Result<Vec<u64>> {
+    open_token_info_buf(token, TokenUser, std::mem::size_of::<TOKEN_USER>())
+}
+
+fn open_token_owner_buf(token: &OwnedHandle) -> io::Result<Vec<u64>> {
+    open_token_info_buf(token, TokenOwner, std::mem::size_of::<TOKEN_OWNER>())
 }
 
 fn token_user_sid(buf: &[u64]) -> PSID {
@@ -254,6 +266,15 @@ fn token_user_sid(buf: &[u64]) -> PSID {
     );
     let token_user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
     token_user.User.Sid
+}
+
+fn token_owner_sid(buf: &[u64]) -> PSID {
+    assert!(
+        std::mem::size_of_val(buf) >= std::mem::size_of::<TOKEN_OWNER>(),
+        "TOKEN_OWNER buffer too small"
+    );
+    let token_owner = unsafe { &*(buf.as_ptr() as *const TOKEN_OWNER) };
+    token_owner.Owner
 }
 
 fn current_process_token() -> io::Result<OwnedHandle> {
@@ -414,9 +435,20 @@ fn path_owned_by_current_user(path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let token = current_process_token()?;
-    let buf = open_token_user_buf(&token)?;
-    let self_sid = token_user_sid(&buf);
-    Ok(unsafe { EqualSid(owner, self_sid) != 0 })
+    let user_buf = open_token_user_buf(&token)?;
+    let self_user_sid = token_user_sid(&user_buf);
+    if unsafe { EqualSid(owner, self_user_sid) != 0 } {
+        return Ok(true);
+    }
+    // Elevated Administrator processes assign TokenOwner (e.g. BUILTIN\Administrators)
+    // as the default owner of newly created files and directories instead of TokenUser.
+    if let Ok(owner_buf) = open_token_owner_buf(&token) {
+        let self_owner_sid = token_owner_sid(&owner_buf);
+        if !self_owner_sid.is_null() && unsafe { EqualSid(owner, self_owner_sid) != 0 } {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug)]
