@@ -953,6 +953,52 @@ fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
     );
 }
 
+#[test]
+fn doctor_warns_on_empty_ui_tree() {
+    let dir = TempDir::new("gp-cli-doc-empty");
+    let sock = dir.endpoint("doc-empty.sock");
+    let _server = spawn_mock_host_with_nodes(sock.clone(), json!([]));
+    let sock_s = sock.to_str().unwrap();
+
+    // JSON mode must report diagnostics_checked: true, node_count: 0, and a warning
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        stderr_str(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    assert_eq!(parsed["node_count"], 0);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("observe returned 0 nodes")),
+        "expected empty UI tree warning in JSON, got: {parsed}"
+    );
+
+    // Text mode must print an explicit warning and hint
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(
+        text_out.status.success(),
+        "stderr: {}",
+        stderr_str(&text_out)
+    );
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: observe returned 0 nodes (empty UI tree)"),
+        "expected empty UI tree warning in text output, got:\n{text}"
+    );
+    assert!(
+        text.contains("hint: check that the window has non-zero viewport size and has rendered accessibility nodes"),
+        "expected empty UI tree hint in text output, got:\n{text}"
+    );
+}
+
 fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) -> Output {
     let mut child = Command::new(BIN)
         .args([

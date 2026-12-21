@@ -142,7 +142,24 @@ index 1e993e6..13be2ad 100644
                  display_id,
                  window_min_size,
                  app_id: app_id.clone(),
-@@ -2583,7 +2603,12 @@ impl Window {
+@@ -2018,6 +2038,16 @@ impl Window {
+         let modifiers = platform_window.modifiers();
+         let capslock = platform_window.capslock();
+         let content_size = platform_window.content_size();
++        #[cfg(target_os = "windows")]
++        let content_size = if cx.background_ui_review
++            && (content_size.width <= px(0.) || content_size.height <= px(0.))
++        {
++            let requested = window_bounds.get_bounds().size;
++            platform_window.resize(requested);
++            requested
++        } else {
++            content_size
++        };
+         let scale_factor = platform_window.scale_factor();
+         let appearance = platform_window.appearance();
+         let text_system = Rc::new(WindowTextSystem::new(cx.text_system().clone()));
+@@ -2583,7 +2613,12 @@ impl Window {
              let mut cx = cx.to_async();
              Box::new(move |event| {
                  handle
@@ -156,7 +173,7 @@ index 1e993e6..13be2ad 100644
                      .with_context(|| {
                          format!("dispatching input for window {:?}", handle.window_id())
                      })
-@@ -2808,6 +2833,10 @@ impl Window {
+@@ -2808,6 +2843,10 @@ impl Window {
              inspector: None,
              #[cfg(feature = "profiler")]
              debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
@@ -167,7 +184,7 @@ index 1e993e6..13be2ad 100644
              a11y: A11y::new(
                  a11y_active_flag,
                  accessibility_force_disabled,
-@@ -4359,6 +4388,9 @@ impl Window {
+@@ -4359,6 +4398,9 @@ impl Window {
              self.debug_frame_overlay.record_frame(draw_duration);
          }
 
@@ -177,7 +194,7 @@ index 1e993e6..13be2ad 100644
          // Exit the scope to obtain the arena-clear token this draw owes; the
          // scope's teardown itself happens in `ElementArenaScope::drop`.
          arena_scope.exit(&cx.element_arena)
-@@ -4458,6 +4490,8 @@ impl Window {
+@@ -4458,6 +4500,8 @@ impl Window {
 
          self.a11y.sync_active_flag();
          if self.a11y.is_active() {
@@ -186,7 +203,7 @@ index 1e993e6..13be2ad 100644
              self.a11y.begin_frame();
          }
 
-@@ -4560,7 +4594,9 @@ impl Window {
+@@ -4560,7 +4604,9 @@ impl Window {
          self.a11y.sync_active_flag();
          let a11y_active_end_of_frame = self.a11y.is_active();
 
@@ -197,7 +214,7 @@ index 1e993e6..13be2ad 100644
 
          if a11y_active_start_of_frame {
              // Harvest frame metadata for the debug dump while the live window
-@@ -7658,7 +7694,9 @@ impl Window {
+@@ -7658,7 +7704,9 @@ impl Window {
 
      /// Focus the current window and bring it to the foreground at the platform level.
      pub fn activate_window(&self) {
@@ -208,7 +225,7 @@ index 1e993e6..13be2ad 100644
      }
 
      /// Requests that the operating system draw attention to this window.
-@@ -8042,6 +8080,77 @@ impl Window {
+@@ -8042,6 +8090,77 @@ impl Window {
          self.a11y.is_active()
      }
 

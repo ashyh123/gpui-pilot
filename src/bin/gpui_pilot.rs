@@ -949,11 +949,13 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
                 out["diagnostics_checked"] = json!(false);
             }
             DoctorDiagnostics::Checked {
+                node_count,
                 unstable,
                 duplicates,
             } => {
                 out["diagnostics_checked"] = json!(true);
-                let warnings = build_doctor_warnings(unstable, duplicates);
+                out["node_count"] = json!(node_count);
+                let warnings = build_doctor_warnings(*node_count, unstable, duplicates);
                 if !warnings.is_empty() {
                     out["warnings"] = json!(warnings);
                 }
@@ -976,6 +978,7 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
 enum DoctorDiagnostics {
     SkippedNoWindows,
     Checked {
+        node_count: usize,
         unstable: Vec<UnstableControl>,
         duplicates: Vec<(String, usize)>,
     },
@@ -1002,16 +1005,24 @@ fn collect_doctor_id_diagnostics(
         return DoctorDiagnostics::ObserveFailed("observe response missing nodes array".to_owned());
     };
     DoctorDiagnostics::Checked {
+        node_count: nodes.len(),
         unstable: find_unstable_id_controls(nodes),
         duplicates: find_duplicate_interactive_ids(nodes),
     }
 }
 
 fn build_doctor_warnings(
+    node_count: usize,
     unstable: &[UnstableControl],
     duplicates: &[(String, usize)],
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    if node_count == 0 {
+        warnings.push(
+            "observe returned 0 nodes (empty UI tree); window may have zero viewport size, be unrendered, or lack accessibility nodes"
+                .to_owned(),
+        );
+    }
     if !unstable.is_empty() {
         let preview = format_unstable_preview(unstable, 3);
         warnings.push(format!(
@@ -1061,9 +1072,16 @@ fn print_doctor_text(
             println!("info: control diagnostics skipped (no open windows)");
         }
         DoctorDiagnostics::Checked {
+            node_count,
             unstable,
             duplicates,
         } => {
+            if *node_count == 0 {
+                println!("warning: observe returned 0 nodes (empty UI tree)");
+                println!(
+                    "hint: check that the window has non-zero viewport size and has rendered accessibility nodes"
+                );
+            }
             if !unstable.is_empty() {
                 let preview = format_unstable_preview(unstable, 3);
                 println!(
