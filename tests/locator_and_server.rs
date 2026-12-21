@@ -408,7 +408,8 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     }
     assert_eq!(hits.load(Ordering::SeqCst), 6);
 
-    // Cleanup on stop
+    // Cleanup on stop (drop client so Windows releases the named-pipe instance before rebind)
+    drop(client);
     server.stop();
     assert!(!sock.exists(), "socket should be removed on stop");
 

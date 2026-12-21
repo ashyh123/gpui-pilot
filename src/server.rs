@@ -231,6 +231,7 @@ pub struct UnixRpcServer {
     listener: Arc<TransportListener>,
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    conn_threads: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
     _registration: Option<crate::discovery::RegistrationGuard>,
 }
 
@@ -259,6 +260,8 @@ impl UnixRpcServer {
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_bg = Arc::clone(&shutdown);
+        let conn_threads = Arc::new(std::sync::Mutex::new(Vec::<JoinHandle<()>>::new()));
+        let conn_threads_bg = Arc::clone(&conn_threads);
         let config_arc = Arc::new(config);
         let socket_path = config_arc.socket_path.clone();
         let registration =
@@ -274,7 +277,7 @@ impl UnixRpcServer {
                             let cfg = Arc::clone(&config_arc);
                             let h = Arc::clone(&handler_arc);
                             let sd = Arc::clone(&shutdown_bg);
-                            let _ = thread::Builder::new()
+                            if let Ok(handle) = thread::Builder::new()
                                 .name("gpui-pilot-conn".to_owned())
                                 .spawn(move || {
                                     use std::sync::atomic::AtomicU64;
@@ -290,7 +293,13 @@ impl UnixRpcServer {
                                         sd,
                                     );
                                     h((id, None));
-                                });
+                                })
+                            {
+                                let mut threads =
+                                    conn_threads_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                threads.retain(|h| !h.is_finished());
+                                threads.push(handle);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(10));
@@ -311,6 +320,7 @@ impl UnixRpcServer {
             listener,
             shutdown,
             accept_thread: Some(accept_thread),
+            conn_threads,
             _registration: registration,
         })
     }
@@ -319,13 +329,22 @@ impl UnixRpcServer {
         &self.socket_path
     }
 
-    /// Stop accepting new connections, join the accept thread, and clean up the endpoint.
+    /// Stop accepting new connections, join the accept and connection threads, and clean up the endpoint.
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self._registration.take();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
             self.listener.cleanup();
+        }
+        let handles: Vec<JoinHandle<()>> = self
+            .conn_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for handle in handles {
+            let _ = handle.join();
         }
     }
 }
