@@ -6,11 +6,11 @@ use crate::protocol::PilotError;
 
 pub struct OverlaySurface {
     pub layer: &'static str,
-    pub window: gpui::AnyWindowHandle,
+    pub window: crate::gpui::AnyWindowHandle,
 }
 
 pub struct HostSurface {
-    pub primary: gpui::AnyWindowHandle,
+    pub primary: crate::gpui::AnyWindowHandle,
     pub overlay: Option<OverlaySurface>,
     pub state: Value,
 }
@@ -27,7 +27,7 @@ pub struct WindowInfo {
 }
 
 pub trait UiReviewHost: Send + Sync + 'static {
-    fn surface(&self, cx: &gpui::App) -> Result<HostSurface, PilotError>;
+    fn surface(&self, cx: &crate::gpui::App) -> Result<HostSurface, PilotError>;
 
     /// Name reported for the main surface when no overlay receives input.
     fn primary_layer(&self) -> &'static str {
@@ -48,11 +48,11 @@ pub trait UiReviewHost: Send + Sync + 'static {
 
     /// Non-GPUI regions (e.g. embedded WebViews, terminal canvases, OS native menus)
     /// that automated actions and bug-capture detectors should exclude.
-    fn shell_regions(&self, _cx: &gpui::App) -> Vec<crate::protocol::ShellRegion> {
+    fn shell_regions(&self, _cx: &crate::gpui::App) -> Vec<crate::protocol::ShellRegion> {
         Vec::new()
     }
 
-    fn list_windows(&self, cx: &gpui::App) -> Vec<WindowInfo> {
+    fn list_windows(&self, cx: &crate::gpui::App) -> Vec<WindowInfo> {
         let Ok(surface) = self.surface(cx) else {
             return Vec::new();
         };
@@ -71,7 +71,7 @@ pub trait UiReviewHost: Send + Sync + 'static {
     fn surface_for_window(
         &self,
         window_id: Option<u64>,
-        cx: &gpui::App,
+        cx: &crate::gpui::App,
     ) -> Result<HostSurface, PilotError> {
         let surface = self.surface(cx)?;
         if let Some(id) = window_id {
@@ -86,9 +86,9 @@ pub trait UiReviewHost: Send + Sync + 'static {
 
     fn focus_kind(
         &self,
-        view: &gpui::AnyView,
-        window: &gpui::Window,
-        cx: &gpui::App,
+        view: &crate::gpui::AnyView,
+        window: &crate::gpui::Window,
+        cx: &crate::gpui::App,
     ) -> &'static str;
 }
 
@@ -118,7 +118,7 @@ fn order_live_window_ids<T: Copy, K: Copy + Eq + std::hash::Hash>(
     ordered
 }
 
-fn live_windows(cx: &gpui::App) -> Vec<gpui::AnyWindowHandle> {
+fn live_windows(cx: &crate::gpui::App) -> Vec<crate::gpui::AnyWindowHandle> {
     order_live_window_ids(cx.windows(), cx.window_stack(), |h| h.window_id())
 }
 
@@ -128,7 +128,7 @@ fn live_windows(cx: &gpui::App) -> Vec<gpui::AnyWindowHandle> {
 pub struct SimpleHost;
 
 impl UiReviewHost for SimpleHost {
-    fn surface(&self, cx: &gpui::App) -> Result<HostSurface, PilotError> {
+    fn surface(&self, cx: &crate::gpui::App) -> Result<HostSurface, PilotError> {
         let primary = live_windows(cx)
             .into_iter()
             .next()
@@ -140,7 +140,7 @@ impl UiReviewHost for SimpleHost {
         })
     }
 
-    fn list_windows(&self, cx: &gpui::App) -> Vec<WindowInfo> {
+    fn list_windows(&self, cx: &crate::gpui::App) -> Vec<WindowInfo> {
         let active = cx.active_window();
         live_windows(cx)
             .into_iter()
@@ -163,7 +163,7 @@ impl UiReviewHost for SimpleHost {
     fn surface_for_window(
         &self,
         window_id: Option<u64>,
-        cx: &gpui::App,
+        cx: &crate::gpui::App,
     ) -> Result<HostSurface, PilotError> {
         let Some(id) = window_id else {
             return self.surface(cx);
@@ -185,9 +185,9 @@ impl UiReviewHost for SimpleHost {
 
     fn focus_kind(
         &self,
-        _view: &gpui::AnyView,
-        _window: &gpui::Window,
-        _cx: &gpui::App,
+        _view: &crate::gpui::AnyView,
+        _window: &crate::gpui::Window,
+        _cx: &crate::gpui::App,
     ) -> &'static str {
         "control"
     }

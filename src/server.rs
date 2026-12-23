@@ -82,7 +82,7 @@ pub fn env_server_config(
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -394,7 +394,7 @@ impl Drop for UnixRpcServer {
 
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui"
+    any(feature = "gpui", feature = "gpui-fast")
 ))]
 mod gpui_server {
     use super::*;
@@ -405,7 +405,7 @@ mod gpui_server {
     /// Handle for a running GPUI-integrated pilot server.
     pub struct PilotServerHandle {
         server: UnixRpcServer,
-        _pump_task: Option<gpui::Task<()>>,
+        _pump_task: Option<crate::gpui::Task<()>>,
     }
 
     impl PilotServerHandle {
@@ -480,7 +480,7 @@ mod gpui_server {
         pub fn start<H: UiReviewHost>(
             self,
             host: H,
-            cx: &mut gpui::App,
+            cx: &mut crate::gpui::App,
         ) -> Result<PilotServerHandle, PilotError> {
             if self.install_prompt {
                 install_prompt_builder(cx);
@@ -531,25 +531,27 @@ mod gpui_server {
         pub fn start<H: UiReviewHost>(
             socket_path: impl Into<PathBuf>,
             host: H,
-            cx: &mut gpui::App,
+            cx: &mut crate::gpui::App,
         ) -> Result<PilotServerHandle, PilotError> {
             PilotServerBuilder::new(socket_path).start(host, cx)
         }
 
         pub fn start_default(
             socket_path: impl Into<PathBuf>,
-            cx: &mut gpui::App,
+            cx: &mut crate::gpui::App,
         ) -> Result<PilotServerHandle, PilotError> {
             Self::start(socket_path, SimpleHost, cx)
         }
 
-        pub fn start_from_env(cx: &mut gpui::App) -> Result<Option<PilotServerHandle>, PilotError> {
+        pub fn start_from_env(
+            cx: &mut crate::gpui::App,
+        ) -> Result<Option<PilotServerHandle>, PilotError> {
             Self::start_from_env_with(SimpleHost, cx)
         }
 
         pub fn start_from_env_with<H: UiReviewHost>(
             host: H,
-            cx: &mut gpui::App,
+            cx: &mut crate::gpui::App,
         ) -> Result<Option<PilotServerHandle>, PilotError> {
             #[cfg(debug_assertions)]
             {
@@ -569,14 +571,14 @@ mod gpui_server {
 
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui"
+    any(feature = "gpui", feature = "gpui-fast")
 ))]
 pub use gpui_server::{PilotServer, PilotServerBuilder, PilotServerHandle};
 
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -589,7 +591,7 @@ struct WakeState<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -613,7 +615,7 @@ impl<T> Drop for WakeSenderInner<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -632,7 +634,7 @@ impl<T> Clone for WakeSender<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -655,7 +657,7 @@ impl<T> WakeSender<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -666,7 +668,7 @@ struct WakeReceiver<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -679,7 +681,7 @@ impl<T> WakeReceiver<T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]
@@ -716,7 +718,7 @@ impl<T> std::future::Future for RecvBatch<'_, T> {
 #[cfg_attr(
     not(all(
         any(target_os = "macos", target_os = "linux", target_os = "windows"),
-        feature = "gpui"
+        any(feature = "gpui", feature = "gpui-fast")
     )),
     allow(dead_code)
 )]

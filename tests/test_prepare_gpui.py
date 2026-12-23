@@ -316,7 +316,103 @@ class PrepareGpuiCheckTests(unittest.TestCase):
             )
             res = run_prepare("--check", str(app_dir))
             self.assertNotEqual(res.returncode, 0)
-            self.assertIn("no gpui dependency", res.stderr.lower())
+            self.assertIn("enables the `gpui-fast` feature", res.stderr.lower())
+            self.assertIn("--target gpui-fast", res.stderr)
+
+    def test_check_rejects_gpui_kit_gpui_fast_without_default_features_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-kit = { version = "1.0.0", features = ["gpui-fast"] }\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("enables the `gpui-fast` feature", res.stderr.lower())
+            self.assertIn("--target gpui-fast", res.stderr)
+
+    def test_check_workspace_git_gpui_reports_root_cargo_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = Path(tmp)
+            root_toml = ws_dir / "Cargo.toml"
+            root_toml.write_text(
+                '[workspace]\nmembers = ["app"]\n\n'
+                '[workspace.dependencies]\ngpui = { git = "https://github.com/zed-industries/zed" }\n'
+            )
+            app_dir = ws_dir / "app"
+            app_dir.mkdir()
+            member_toml = app_dir / "Cargo.toml"
+            member_toml.write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui.workspace = true\n'
+            )
+            res = run_prepare("--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            expected_root = str(Path(os.path.realpath(root_toml)))
+            unexpected_member = str(Path(os.path.realpath(member_toml)))
+            self.assertIn(expected_root, res.stderr)
+            self.assertNotIn(unexpected_member, res.stderr)
+
+    def test_check_target_gpui_fast_accepts_direct_dep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-fast = "0.1.23"\n'
+            )
+            res = run_prepare("--target", "gpui-fast", "--check", str(app_dir))
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("gpui-fast 0.1.23", res.stdout)
+
+    def test_check_target_gpui_fast_accepts_gpui_kit_with_gpui_fast_feature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-kit = { version = "1.0.0", features = ["gpui-fast"] }\n'
+            )
+            res = run_prepare("--target", "gpui-fast", "--check", str(app_dir))
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("gpui-fast 0.1.23", res.stdout)
+
+    def test_check_target_gpui_fast_accepts_renamed_gpui_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = { package = "gpui-fast", version = "0.1.23" }\n'
+            )
+            res = run_prepare("--target", "gpui-fast", "--check", str(app_dir))
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("gpui-fast 0.1.23", res.stdout)
+
+    def test_check_target_gpui_fast_rejects_version_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui-fast = "0.1.22"\n'
+            )
+            res = run_prepare("--target", "gpui-fast", "--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("0.1.22", res.stderr)
+            self.assertIn("-i gpui-fast", res.stderr)
+
+    def test_check_target_gpui_fast_rejects_gpui_only_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            (app_dir / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\ngpui = "0.3.0"\n'
+            )
+            res = run_prepare("--target", "gpui-fast", "--check", str(app_dir))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("no gpui-fast dependency", res.stderr.lower())
+
+    def test_rejects_invalid_target_flag(self) -> None:
+        res = run_prepare("--target", "unknown", "--check", str(ROOT / "examples" / "demo-app"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("invalid choice", res.stderr.lower())
 
 
 class CheckCargoTreeTests(unittest.TestCase):
@@ -324,17 +420,25 @@ class CheckCargoTreeTests(unittest.TestCase):
         module = _load_prepare_module()
         manifest = Path("/tmp/app/Cargo.toml")
         config = Path("/tmp/pilot.toml")
-        completed = subprocess.CompletedProcess(
+        gpui_ok = subprocess.CompletedProcess(
             args=[],
             returncode=0,
             stdout="gpui v0.3.0 (/Users/dev/target/pilot-sdk/gpui-0.3.0-deadbeef/gpui)\n",
             stderr="",
         )
-        with mock.patch.object(module.subprocess, "run", return_value=completed) as run_mock:
+        fast_absent = subprocess.CompletedProcess(
+            args=[],
+            returncode=101,
+            stdout="",
+            stderr="error: package ID specification `gpui-fast` did not match any packages\n",
+        )
+        with mock.patch.object(
+            module.subprocess, "run", side_effect=[gpui_ok, fast_absent]
+        ) as run_mock:
             result = module._check_cargo_tree(manifest, config, "pilot")
         self.assertIsNone(result)
-        run_mock.assert_called_once()
-        cmd = run_mock.call_args.args[0]
+        self.assertEqual(run_mock.call_count, 2)
+        cmd = run_mock.call_args_list[0].args[0]
         self.assertEqual(
             cmd,
             [
@@ -354,6 +458,52 @@ class CheckCargoTreeTests(unittest.TestCase):
                 "pilot",
             ],
         )
+        fast_cmd = run_mock.call_args_list[1].args[0]
+        self.assertEqual(fast_cmd[fast_cmd.index("-i") + 1], "gpui-fast")
+
+    def test_target_gpui_rejects_gpui_fast_in_resolved_tree(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        config = Path("/tmp/pilot.toml")
+        gpui_ok = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui v0.3.0 (/Users/dev/target/pilot-sdk/gpui-0.3.0-deadbeef/gpui)\n",
+            stderr="",
+        )
+        fast_present = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui-fast v0.1.23\n",
+            stderr="",
+        )
+        with mock.patch.object(
+            module.subprocess, "run", side_effect=[gpui_ok, fast_present]
+        ), mock.patch("sys.stderr") as fake_stderr:
+            fake_stderr_chunks: list[str] = []
+            fake_stderr.write.side_effect = fake_stderr_chunks.append
+            result = module._check_cargo_tree(manifest, config, "pilot")
+        stderr = "".join(fake_stderr_chunks)
+        self.assertEqual(result, 1)
+        self.assertIn("gpui-fast", stderr)
+        self.assertIn("--target gpui-fast", stderr)
+
+    def test_target_gpui_fast_checks_gpui_fast_tree(self) -> None:
+        module = _load_prepare_module()
+        manifest = Path("/tmp/app/Cargo.toml")
+        config = Path("/tmp/pilot.toml")
+        fast_ok = subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="gpui-fast v0.1.23 (/Users/dev/target/pilot-sdk/gpui-fast-0.1.23-deadbeef/gpui-fast)\n",
+            stderr="",
+        )
+        with mock.patch.object(module.subprocess, "run", return_value=fast_ok) as run_mock:
+            result = module._check_cargo_tree(manifest, config, "pilot", target="gpui-fast")
+        self.assertIsNone(result)
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("-i") + 1], "gpui-fast")
 
     def test_with_config_resolving_to_unpatched_crates_io_reports_unused_patch(self) -> None:
         module = _load_prepare_module()
@@ -427,17 +577,25 @@ class CheckCargoTreeTests(unittest.TestCase):
             )
             config = Path(tmp) / "pilot.toml"
             config.write_text('[patch.crates-io]\ngpui = { path = "gpui" }\n')
-            completed = subprocess.CompletedProcess(
+            gpui_ok = subprocess.CompletedProcess(
                 args=[],
                 returncode=0,
                 stdout="gpui v0.3.0 (/tmp/patched/gpui)\n",
                 stderr="",
             )
-            with mock.patch.object(module.subprocess, "run", return_value=completed) as run_mock:
+            fast_absent = subprocess.CompletedProcess(
+                args=[],
+                returncode=101,
+                stdout="",
+                stderr="error: package ID specification `gpui-fast` did not match any packages\n",
+            )
+            with mock.patch.object(
+                module.subprocess, "run", side_effect=[gpui_ok, fast_absent]
+            ) as run_mock:
                 rc = module.check_app(app_dir, config=config, features="pilot")
             self.assertEqual(rc, 0)
-            run_mock.assert_called_once()
-            cmd = run_mock.call_args.args[0]
+            self.assertEqual(run_mock.call_count, 2)
+            cmd = run_mock.call_args_list[0].args[0]
             self.assertIn("--config", cmd)
             self.assertIn("--features", cmd)
 

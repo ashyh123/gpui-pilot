@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Prepare an isolated GPUI 0.3.0 source tree. Print a Cargo --config path."""
+"""Prepare an isolated GPUI 0.3.0 or gpui-fast 0.1.23 source tree. Print a Cargo --config path."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -22,16 +23,74 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.3.0"
 CARGO_TOML = "Cargo.toml"
-# crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
-SHA256 = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
-PATCH = ROOT / "patches" / f"gpui-{VERSION}.patch"
-VERIFY_CMD = 'cargo tree --config "$PILOT_CONFIG" --features pilot -i gpui'
-COMPATIBLE_VERSIONS = {"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}
-_CARGO_TREE_GPUI_RE = re.compile(
-    r"^gpui\s+(v[^\s]+)(?:\s+\((?!\*\))([^)]+)\))?"
-)
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    name: str
+    crate: str
+    version: str
+    sha256: str
+    patch: Path
+    compatible_versions: frozenset[str]
+    verify_cmd: str
+    tree_re: re.Pattern[str]
+
+
+def _make_target_spec(
+    name: str,
+    version: str,
+    sha256: str,
+    compatible_versions: frozenset[str],
+) -> TargetSpec:
+    return TargetSpec(
+        name=name,
+        crate=name,
+        version=version,
+        sha256=sha256,
+        patch=ROOT / "patches" / f"{name}-{version}.patch",
+        compatible_versions=compatible_versions,
+        verify_cmd=f'cargo tree --config "$PILOT_CONFIG" --features pilot -i {name}',
+        tree_re=re.compile(rf"^{re.escape(name)}\s+(v[^\s]+)(?:\s+\((?!\*\))([^)]+)\))?"),
+    )
+
+
+TARGETS: dict[str, TargetSpec] = {
+    "gpui": _make_target_spec(
+        "gpui",
+        "0.3.0",
+        # crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
+        "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
+        frozenset({"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}),
+    ),
+    "gpui-fast": _make_target_spec(
+        "gpui-fast",
+        "0.1.23",
+        # crates.io registry checksum for gpui-fast 0.1.23, also recorded in Cargo.lock.
+        "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39",
+        frozenset({"0.1.23", "^0.1.23", "=0.1.23", "^0.1", "0.1", "~0.1.23", "~0.1"}),
+    ),
+}
+DEFAULT_TARGET = "gpui"
+
+# Backward-compatible module constants for the default gpui target.
+VERSION = TARGETS[DEFAULT_TARGET].version
+SHA256 = TARGETS[DEFAULT_TARGET].sha256
+PATCH = TARGETS[DEFAULT_TARGET].patch
+VERIFY_CMD = TARGETS[DEFAULT_TARGET].verify_cmd
+COMPATIBLE_VERSIONS = set(TARGETS[DEFAULT_TARGET].compatible_versions)
+_CARGO_TREE_GPUI_RE = TARGETS[DEFAULT_TARGET].tree_re
+
+
+def _resolve_target(target: str | TargetSpec = DEFAULT_TARGET) -> TargetSpec:
+    if isinstance(target, TargetSpec):
+        return target
+    spec = TARGETS.get(target)
+    if spec is None:
+        choices = ", ".join(TARGETS)
+        raise SystemExit(f"Invalid --target {target!r}: expected one of {choices}")
+    return spec
 
 
 def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
@@ -73,14 +132,16 @@ def _validate_cli_path(raw: str | os.PathLike[str], label: str) -> Path:
         raise SystemExit(str(exc)) from exc
 
 
-def _validate_archive_path(raw: str | os.PathLike[str]) -> Path:
+def _validate_archive_path(raw: str | os.PathLike[str], spec: TargetSpec | None = None) -> Path:
     """Validate --archive as a non-symlink regular .crate file."""
+    spec = spec or TARGETS[DEFAULT_TARGET]
     real_path = _validate_cli_path(raw, "--archive")
     if not real_path.is_file():
         raise SystemExit(f"Invalid --archive path: not a regular file ({real_path})")
-    if real_path.name != f"gpui-{VERSION}.crate" and not real_path.name.endswith(".crate"):
+    expected_name = f"{spec.crate}-{spec.version}.crate"
+    if real_path.name != expected_name and not real_path.name.endswith(".crate"):
         raise SystemExit(
-            f"Invalid --archive filename: expected gpui-{VERSION}.crate or *.crate, got {real_path.name}"
+            f"Invalid --archive filename: expected {expected_name} or *.crate, got {real_path.name}"
         )
     return real_path
 
@@ -104,7 +165,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_verified_archive(path: Path, expected_sha256: str) -> bytes:
+def _read_verified_archive(path: Path, expected_sha256: str, label: str = "GPUI") -> bytes:
     """Read an archive once without following symlinks and verify its SHA-256 checksum."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(path), flags)
@@ -113,7 +174,7 @@ def _read_verified_archive(path: Path, expected_sha256: str) -> bytes:
         for chunk in iter(lambda: handle.read(65536), b""):
             data.extend(chunk)
     if hashlib.sha256(data).hexdigest() != expected_sha256:
-        raise SystemExit(f"GPUI checksum mismatch in {path}")
+        raise SystemExit(f"{label} checksum mismatch in {path}")
     return bytes(data)
 
 
@@ -165,39 +226,43 @@ def _extract_crate_safely(archive_bytes: bytes, dest: Path) -> None:
                     shutil.copyfileobj(extracted, handle)
 
 
-def prepare(archive, cache):
+def prepare(archive, cache, target: str = DEFAULT_TARGET):
+    spec = _resolve_target(target)
     cache = _validate_cache_path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     archive_bytes: bytes | None = None
     if archive is not None:
-        verified_archive = _validate_archive_path(archive)
-        archive_bytes = _read_verified_archive(verified_archive, SHA256)
-    digest = _sha256_file(PATCH)[:16]
-    dest = cache / f"gpui-{VERSION}-{digest}"
+        verified_archive = _validate_archive_path(archive, spec)
+        archive_bytes = _read_verified_archive(verified_archive, spec.sha256, spec.crate)
+    digest = _sha256_file(spec.patch)[:16]
+    dest = cache / f"{spec.crate}-{spec.version}-{digest}"
     config = dest / "pilot.toml"
     # Cargo interprets paths in a config file relative to its parent's parent.
-    expected = f'[patch.crates-io]\ngpui = {{ path = {json.dumps(dest.name + "/gpui")} }}\n'
+    expected = (
+        f'[patch.crates-io]\n{spec.crate} = {{ path = {json.dumps(dest.name + "/" + spec.crate)} }}\n'
+    )
     if dest.exists():
         if (dest.is_symlink() or not config.is_file() or config.read_text(encoding="utf-8") != expected
-                or not (dest / "gpui" / CARGO_TOML).is_file()):
+                or not (dest / spec.crate / CARGO_TOML).is_file()):
             raise SystemExit(f"Unexpected cache contents at {dest}. Choose a fresh --cache.")
         return config
 
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         stage = Path(tmp)
         if archive_bytes is None:
-            downloaded = stage / "gpui.crate"
+            downloaded = stage / f"{spec.crate}.crate"
             subprocess.run(["curl", "--proto", "=https", "--fail", "--silent", "--show-error",
                             "--retry", "2", "--max-time", "90", "-o", str(downloaded),
-                            f"https://static.crates.io/crates/gpui/gpui-{VERSION}.crate"], check=True)
-            archive_bytes = _read_verified_archive(downloaded, SHA256)
-        tree = stage / "sdk/gpui"
+                            f"https://static.crates.io/crates/{spec.crate}/{spec.crate}-{spec.version}.crate"],
+                           check=True)
+            archive_bytes = _read_verified_archive(downloaded, spec.sha256, spec.crate)
+        tree = stage / "sdk" / spec.crate
         tree.mkdir(parents=True)
         _extract_crate_safely(archive_bytes, tree)
         # Run git outside the enclosing checkout so a patch cannot silently skip src/.
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
         env["GIT_CEILING_DIRECTORIES"] = str(tree.parent)
-        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=error", str(PATCH)],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=error", str(spec.patch)],
                        cwd=tree, env=env, check=True)
         if "pub fn set_ui_review_listener" not in (tree / "src/window.rs").read_text(encoding="utf-8"):
             raise SystemExit("Pilot hooks were not applied")
@@ -239,14 +304,18 @@ def _extract_dep(manifest: dict, name: str):
     return None
 
 
-def _fail_check(message: str, fix: str) -> int:
+def _fail_check(message: str, fix: str, spec: TargetSpec = TARGETS[DEFAULT_TARGET]) -> int:
     print(f"error: {message}", file=sys.stderr)
     print(f"fix: {fix}", file=sys.stderr)
-    print(f"verify: {VERIFY_CMD}", file=sys.stderr)
+    print(f"verify: {spec.verify_cmd}", file=sys.stderr)
     return 1
 
 
-def _find_lock_gpui(app_path: Path, ws_dir: Path | None) -> tuple[Path, dict | None]:
+def _find_lock_gpui(
+    app_path: Path,
+    ws_dir: Path | None,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
+) -> tuple[Path, dict | None]:
     lock_path = app_path / "Cargo.lock"
     if not lock_path.is_file() and ws_dir is not None:
         ws_lock = ws_dir / "Cargo.lock"
@@ -258,70 +327,128 @@ def _find_lock_gpui(app_path: Path, ws_dir: Path | None) -> tuple[Path, dict | N
 
     lock_data = _load_toml(lock_path)
     for pkg in lock_data.get("package", []):
-        if isinstance(pkg, dict) and pkg.get("name") == "gpui":
+        if isinstance(pkg, dict) and pkg.get("name") == spec.crate:
             return lock_path, pkg
     return lock_path, None
 
 
-def _resolve_dep(app_manifest: dict, ws_manifest: dict | None, name: str):
+def _resolve_dep_with_source(
+    app_manifest: dict,
+    manifest_path: Path,
+    ws_dir: Path | None,
+    ws_manifest: dict | None,
+    name: str,
+) -> tuple[object, Path]:
     dep = _extract_dep(app_manifest, name)
     if isinstance(dep, dict) and dep.get("workspace") is True:
         ws_deps = (ws_manifest or app_manifest).get("workspace", {}).get("dependencies", {})
-        return ws_deps.get(name) if isinstance(ws_deps, dict) else None
+        resolved = ws_deps.get(name) if isinstance(ws_deps, dict) else None
+        source_manifest = (ws_dir / CARGO_TOML) if ws_dir is not None else manifest_path
+        return resolved, source_manifest
+    return dep, manifest_path
+
+
+def _resolve_dep(app_manifest: dict, ws_manifest: dict | None, name: str):
+    dep, _ = _resolve_dep_with_source(app_manifest, Path(CARGO_TOML), None, ws_manifest, name)
     return dep
 
 
-def _check_patch_conflict(manifest: dict, manifest_path: Path) -> int | None:
+def _resolve_target_dep(
+    app_manifest: dict,
+    manifest_path: Path,
+    ws_dir: Path | None,
+    ws_manifest: dict | None,
+    spec: TargetSpec,
+) -> tuple[object, Path]:
+    dep, dep_manifest_path = _resolve_dep_with_source(
+        app_manifest, manifest_path, ws_dir, ws_manifest, spec.crate
+    )
+    if dep is None and spec.name == "gpui-fast":
+        aliased_dep, aliased_path = _resolve_dep_with_source(
+            app_manifest, manifest_path, ws_dir, ws_manifest, "gpui"
+        )
+        if isinstance(aliased_dep, dict) and aliased_dep.get("package") == spec.crate:
+            return aliased_dep, aliased_path
+    return dep, dep_manifest_path
+
+
+def _check_patch_conflict(
+    manifest: dict,
+    manifest_path: Path,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
+) -> int | None:
     patch = manifest.get("patch")
     if not isinstance(patch, dict):
         return None
     crates_io = patch.get("crates-io")
-    if isinstance(crates_io, dict) and "gpui" in crates_io:
+    if isinstance(crates_io, dict) and spec.crate in crates_io:
         return _fail_check(
-            f"existing [patch.crates-io] gpui override in {manifest_path} conflicts with pilot.toml",
-            f"Remove [patch.crates-io] gpui from {manifest_path}, "
-            f"or apply {PATCH} directly to the vendored GPUI tree.",
+            f"existing [patch.crates-io] {spec.crate} override in {manifest_path} conflicts with pilot.toml",
+            f"Remove [patch.crates-io] {spec.crate} from {manifest_path}, "
+            f"or apply {spec.patch} directly to the vendored {spec.crate} tree.",
+            spec,
         )
     return None
 
 
-def _has_compatible_gpui_kit(app_manifest: dict, ws_manifest: dict | None) -> bool:
+def _gpui_kit_has_gpui_fast(app_manifest: dict, ws_manifest: dict | None) -> bool:
+    dep = _resolve_dep(app_manifest, ws_manifest, "gpui-kit")
+    if isinstance(dep, dict):
+        features = dep.get("features")
+        return isinstance(features, list) and "gpui-fast" in features
+    return False
+
+
+def _has_compatible_gpui_kit(
+    app_manifest: dict,
+    ws_manifest: dict | None,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
+) -> bool:
     dep = _resolve_dep(app_manifest, ws_manifest, "gpui-kit")
     if isinstance(dep, str):
+        if spec.name == "gpui-fast":
+            return False
         return dep.strip() in {"1.0.0", "=1.0.0"}
     if isinstance(dep, dict):
         if "git" in dep or "path" in dep:
             return False
-        features = dep.get("features")
-        if (
-            dep.get("default-features") is False
-            and isinstance(features, list)
-            and "gpui-fast" in features
-        ):
-            return False
         version_req = dep.get("version")
-        return isinstance(version_req, str) and version_req.strip() in {"1.0.0", "=1.0.0"}
+        if not (isinstance(version_req, str) and version_req.strip() in {"1.0.0", "=1.0.0"}):
+            return False
+        features = dep.get("features")
+        has_gpui_fast = isinstance(features, list) and "gpui-fast" in features
+        if spec.name == "gpui-fast":
+            return has_gpui_fast
+        if has_gpui_fast:
+            return False
+        return True
     return False
 
 
-def _check_manifest_gpui(dep, manifest_path: Path) -> int | None:
+def _check_manifest_gpui(
+    dep,
+    manifest_path: Path,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
+) -> int | None:
     if isinstance(dep, dict):
         pkg_name = dep.get("package")
-        if isinstance(pkg_name, str) and pkg_name != "gpui":
+        if isinstance(pkg_name, str) and pkg_name != spec.crate:
             return _fail_check(
-                f"gpui in {manifest_path} is renamed to package `{pkg_name}`; "
-                f"[patch.crates-io] gpui does not patch `{pkg_name}`",
-                f'Switch to crates.io `gpui = "{VERSION}"` (without `package = "{pkg_name}"`) '
-                f"in {manifest_path}, or patch the `{pkg_name}` source directly with {PATCH}.",
+                f"{spec.crate} in {manifest_path} is renamed to package `{pkg_name}`; "
+                f"[patch.crates-io] {spec.crate} does not patch `{pkg_name}`",
+                f'Switch to crates.io `{spec.crate} = "{spec.version}"` (without `package = "{pkg_name}"`) '
+                f"in {manifest_path}, or patch the `{pkg_name}` source directly with {spec.patch}.",
+                spec,
             )
         if "git" in dep or "path" in dep:
             source_kind = "git" if "git" in dep else "path"
             source_val = dep[source_kind]
             return _fail_check(
-                f"gpui is sourced from {source_kind} ({source_val}) instead of crates.io; "
+                f"{spec.crate} in {manifest_path} is sourced from {source_kind} ({source_val}) instead of crates.io; "
                 "pilot.toml's [patch.crates-io] will be unused and Pilot hooks will not be compiled",
-                f'Switch gpui in {manifest_path} to crates.io (`gpui = "{VERSION}"`), '
-                f"or patch your {source_kind} source directly with {PATCH}.",
+                f'Switch {spec.crate} in {manifest_path} to crates.io (`{spec.crate} = "{spec.version}"`), '
+                f"or patch your {source_kind} source directly with {spec.patch}.",
+                spec,
             )
         version_req = dep.get("version")
     elif isinstance(dep, str):
@@ -331,32 +458,42 @@ def _check_manifest_gpui(dep, manifest_path: Path) -> int | None:
 
     if version_req is not None:
         normalized = version_req.strip()
-        if normalized not in COMPATIBLE_VERSIONS:
+        if normalized not in spec.compatible_versions:
             return _fail_check(
-                f"gpui version mismatch in {manifest_path}: found `{normalized}`, "
-                f"but pilot.toml only patches crates.io gpui {VERSION}",
-                f'Update gpui in {manifest_path} to `gpui = "={VERSION}"` (or `"{VERSION}"`) '
-                "and run `cargo update -p gpui`.",
+                f"{spec.crate} version mismatch in {manifest_path}: found `{normalized}`, "
+                f"but pilot.toml only patches crates.io {spec.crate} {spec.version}",
+                f'Update {spec.crate} in {manifest_path} to `{spec.crate} = "={spec.version}"` '
+                f'(or `"{spec.version}"`) and run `cargo update -p {spec.crate}`.',
+                spec,
             )
     return None
 
 
-def _check_lock_gpui(lock_gpui: dict | None, lock_path: Path, manifest_path: Path) -> int | None:
+def _check_lock_gpui(
+    lock_gpui: dict | None,
+    lock_path: Path,
+    manifest_path: Path,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
+) -> int | None:
     if lock_gpui is None:
         return None
     lock_source = lock_gpui.get("source")
     if isinstance(lock_source, str) and lock_source.startswith("git+"):
         return _fail_check(
-            f"gpui in {lock_path} is resolved from git ({lock_source}) instead of crates.io; "
+            f"{spec.crate} in {lock_path} is resolved from git ({lock_source}) instead of crates.io; "
             "pilot.toml's [patch.crates-io] will be unused",
-            f'Switch gpui to crates.io `gpui = "={VERSION}"` and run `cargo update -p gpui`.',
+            f'Switch {spec.crate} to crates.io `{spec.crate} = "={spec.version}"` '
+            f"and run `cargo update -p {spec.crate}`.",
+            spec,
         )
     lock_version = lock_gpui.get("version")
-    if lock_version != VERSION:
+    if lock_version != spec.version:
         return _fail_check(
-            f"gpui version mismatch in {lock_path}: found `{lock_version}`, "
-            f"but pilot.toml only patches gpui {VERSION}",
-            f'Update gpui to `"{VERSION}"` in {manifest_path} and run `cargo update -p gpui`.',
+            f"{spec.crate} version mismatch in {lock_path}: found `{lock_version}`, "
+            f"but pilot.toml only patches {spec.crate} {spec.version}",
+            f'Update {spec.crate} to `"{spec.version}"` in {manifest_path} '
+            f"and run `cargo update -p {spec.crate}`.",
+            spec,
         )
     return None
 
@@ -367,12 +504,13 @@ def _check_all_patch_conflicts(
     app_path: Path,
     ws_dir: Path | None,
     ws_manifest: dict | None,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
 ) -> int | None:
-    patch_err = _check_patch_conflict(app_manifest, manifest_path)
+    patch_err = _check_patch_conflict(app_manifest, manifest_path, spec)
     if patch_err is not None:
         return patch_err
     if ws_manifest is not None and ws_dir is not None and ws_dir != app_path:
-        return _check_patch_conflict(ws_manifest, ws_dir / CARGO_TOML)
+        return _check_patch_conflict(ws_manifest, ws_dir / CARGO_TOML, spec)
     return None
 
 
@@ -382,24 +520,39 @@ def _handle_missing_gpui(
     ws_manifest: dict | None,
     manifest_path: Path,
     lock_path: Path,
+    spec: TargetSpec = TARGETS[DEFAULT_TARGET],
 ) -> int | None:
-    if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest):
+    if not lock_path.is_file() and _has_compatible_gpui_kit(app_manifest, ws_manifest, spec):
         return None
     lock_note = f" or {lock_path}" if lock_path.is_file() else ""
+    if spec.name == "gpui" and _gpui_kit_has_gpui_fast(app_manifest, ws_manifest):
+        return _fail_check(
+            f"no {spec.crate} dependency found in {manifest_path}{lock_note} "
+            "(gpui-kit enables the `gpui-fast` feature)",
+            f"Re-run with `--target gpui-fast`, or remove the `gpui-fast` feature "
+            f"from `gpui-kit` in {manifest_path}.",
+            spec,
+        )
     return _fail_check(
-        f"no gpui dependency found in {manifest_path}{lock_note}",
-        f'Add `gpui = "{VERSION}"` to [dependencies] in {manifest_path}.',
+        f"no {spec.crate} dependency found in {manifest_path}{lock_note}",
+        f'Add `{spec.crate} = "{spec.version}"` to [dependencies] in {manifest_path}.',
+        spec,
     )
+
+
+def _parse_cargo_tree_lines(stdout: str, spec: TargetSpec) -> list[tuple[str, str | None]]:
+    """Extract (version, optional_source) pairs for resolved target crates."""
+    entries: list[tuple[str, str | None]] = []
+    for line in stdout.splitlines():
+        match = spec.tree_re.match(line.strip())
+        if match is not None:
+            entries.append((match.group(1), match.group(2)))
+    return entries
 
 
 def _parse_cargo_tree_gpui_lines(stdout: str) -> list[tuple[str, str | None]]:
     """Extract (version, optional_source) pairs for resolved `gpui` crates."""
-    entries: list[tuple[str, str | None]] = []
-    for line in stdout.splitlines():
-        match = _CARGO_TREE_GPUI_RE.match(line.strip())
-        if match is not None:
-            entries.append((match.group(1), match.group(2)))
-    return entries
+    return _parse_cargo_tree_lines(stdout, TARGETS[DEFAULT_TARGET])
 
 
 def _is_git_source(source: str | None) -> bool:
@@ -415,22 +568,20 @@ def _is_local_path_source(source: str | None) -> bool:
     )
 
 
-def _check_cargo_tree(
+def _build_cargo_tree_cmd(
     manifest_path: Path,
+    crate_name: str,
     config_path: Path | None,
     features: str | None,
-    *,
-    allow_missing_target: bool = False,
-    read_only: bool = False,
-) -> int | None:
-    """Verify Cargo's resolved `gpui` dependency graph via `cargo tree`."""
+    read_only: bool,
+) -> list[str]:
     cmd = [
         "cargo",
         "tree",
         "--manifest-path",
         str(manifest_path),
         "-i",
-        "gpui",
+        crate_name,
         "--prefix",
         "none",
         "--depth",
@@ -442,6 +593,47 @@ def _check_cargo_tree(
         cmd.extend(["--features", features])
     if read_only:
         cmd.append("--locked")
+    return cmd
+
+
+def _check_unexpected_gpui_fast_in_tree(
+    manifest_path: Path,
+    config_path: Path | None,
+    features: str | None,
+    read_only: bool,
+) -> int | None:
+    fast_spec = TARGETS["gpui-fast"]
+    cmd = _build_cargo_tree_cmd(manifest_path, fast_spec.crate, config_path, features, read_only)
+    try:
+        result = subprocess.run(cmd, text=True, encoding="utf-8", capture_output=True, check=False)
+    except FileNotFoundError:
+        return None
+    if result.returncode != 0:
+        return None
+    fast_entries = _parse_cargo_tree_lines(result.stdout, fast_spec)
+    if fast_entries:
+        versions = ", ".join(sorted({version for version, _ in fast_entries}))
+        return _fail_check(
+            f"resolved dependency graph includes `gpui-fast` ({versions}), "
+            "which is not patched by the `gpui` target",
+            "Re-run with `--target gpui-fast` to prepare and check the gpui-fast patch.",
+            TARGETS[DEFAULT_TARGET],
+        )
+    return None
+
+
+def _check_cargo_tree(
+    manifest_path: Path,
+    config_path: Path | None,
+    features: str | None,
+    *,
+    allow_missing_target: bool = False,
+    read_only: bool = False,
+    target: str | TargetSpec = DEFAULT_TARGET,
+) -> int | None:
+    """Verify Cargo's resolved target dependency graph via `cargo tree`."""
+    spec = _resolve_target(target)
+    cmd = _build_cargo_tree_cmd(manifest_path, spec.crate, config_path, features, read_only)
 
     try:
         result = subprocess.run(cmd, text=True, encoding="utf-8", capture_output=True, check=False)
@@ -449,6 +641,7 @@ def _check_cargo_tree(
         return _fail_check(
             "cargo executable not found while running cargo tree",
             "Install Rust/Cargo or re-run with --no-cargo-tree.",
+            spec,
         )
 
     if result.returncode != 0:
@@ -457,46 +650,64 @@ def _check_cargo_tree(
             return None
         if read_only and "cannot update the lock file" in stderr:
             return None
+        if spec.name == "gpui" and "did not match any packages" in stderr:
+            fast_err = _check_unexpected_gpui_fast_in_tree(manifest_path, config_path, features, read_only)
+            if fast_err is not None:
+                return fast_err
         detail = stderr.splitlines()[-1] if stderr else f"exit code {result.returncode}"
         return _fail_check(
             f"cargo tree failed for {manifest_path}: {detail}",
             "Fix the Cargo manifest/feature error and re-run --check.",
+            spec,
         )
 
-    entries = _parse_cargo_tree_gpui_lines(result.stdout)
+    entries = _parse_cargo_tree_lines(result.stdout, spec)
     if not entries:
+        if spec.name == "gpui":
+            fast_err = _check_unexpected_gpui_fast_in_tree(manifest_path, config_path, features, read_only)
+            if fast_err is not None:
+                return fast_err
         if config_path is not None:
             return _fail_check(
-                f"unused Cargo patch: `cargo tree` resolved no `gpui` crate with {config_path}",
-                "Ensure your app enables the feature that depends on gpui (for example `--features pilot`) "
-                f"and uses crates.io `gpui = \"{VERSION}\"`.",
+                f"unused Cargo patch: `cargo tree` resolved no `{spec.crate}` crate with {config_path}",
+                f"Ensure your app enables the feature that depends on {spec.crate} "
+                f'(for example `--features pilot`) and uses crates.io `{spec.crate} = "{spec.version}"`.',
+                spec,
             )
         return _fail_check(
-            f"no `gpui` crate resolved by cargo tree in {manifest_path}",
-            f'Add `gpui = "{VERSION}"` or pass the feature enabling gpui via `--features`.',
+            f"no `{spec.crate}` crate resolved by cargo tree in {manifest_path}",
+            f'Add `{spec.crate} = "{spec.version}"` or pass the feature enabling {spec.crate} via `--features`.',
+            spec,
         )
+
+    if spec.name == "gpui":
+        fast_err = _check_unexpected_gpui_fast_in_tree(manifest_path, config_path, features, read_only)
+        if fast_err is not None:
+            return fast_err
 
     versions = sorted({version for version, _ in entries})
     if len(versions) > 1:
         version_list = ", ".join(versions)
         return _fail_check(
-            f"multiple distinct gpui versions resolved by cargo tree: {version_list}",
-            f'Unify all direct and transitive dependencies on crates.io `gpui = "{VERSION}"`, '
-            "then run `cargo update -p gpui`.",
+            f"multiple distinct {spec.crate} versions resolved by cargo tree: {version_list}",
+            f'Unify all direct and transitive dependencies on crates.io `{spec.crate} = "{spec.version}"`, '
+            f"then run `cargo update -p {spec.crate}`.",
+            spec,
         )
 
     git_sources = [source for _, source in entries if _is_git_source(source)]
     if git_sources:
         return _fail_check(
-            f"gpui is resolved from git ({git_sources[0]}) instead of crates.io; "
+            f"{spec.crate} is resolved from git ({git_sources[0]}) instead of crates.io; "
             "pilot.toml's [patch.crates-io] will be unused",
-            f'Switch direct and transitive dependencies to crates.io `gpui = "={VERSION}"`, '
-            f"or apply {PATCH} directly to that git/fork source.",
+            f'Switch direct and transitive dependencies to crates.io `{spec.crate} = "={spec.version}"`, '
+            f"or apply {spec.patch} directly to that git/fork source.",
+            spec,
         )
 
     if config_path is not None:
         unpatched = [
-            f"gpui {version}" + (f" ({source})" if source else "")
+            f"{spec.crate} {version}" + (f" ({source})" if source else "")
             for version, source in entries
             if not _is_local_path_source(source)
         ]
@@ -504,8 +715,10 @@ def _check_cargo_tree(
             return _fail_check(
                 f"unused Cargo patch: {config_path} did not override {', '.join(unpatched)} "
                 "with a local patched path",
-                f'Verify {manifest_path} depends on crates.io `gpui = "{VERSION}"`, remove conflicting '
-                f"[patch.crates-io] entries, or apply {PATCH} directly to your GPUI source tree.",
+                f'Verify {manifest_path} depends on crates.io `{spec.crate} = "{spec.version}"`, '
+                f"remove conflicting [patch.crates-io] entries, or apply {spec.patch} directly to your "
+                f"{spec.crate} source tree.",
+                spec,
             )
 
     return None
@@ -517,23 +730,26 @@ def check_app(
     config: str | os.PathLike[str] | None = None,
     features: str | None = None,
     run_cargo_tree: bool | None = None,
+    target: str | TargetSpec = DEFAULT_TARGET,
 ) -> int:
-    """Check whether <app-dir> is compatible with the gpui 0.3.0 [patch.crates-io] config."""
+    """Check whether <app-dir> is compatible with the target [patch.crates-io] config."""
+    spec = _resolve_target(target)
     try:
         app_path = _validate_path_value(app_dir, "--check")
     except ValueError as exc:
-        return _fail_check(str(exc), f"Pass a valid application directory containing {CARGO_TOML}.")
+        return _fail_check(str(exc), f"Pass a valid application directory containing {CARGO_TOML}.", spec)
 
     config_path: Path | None = None
     if config is not None:
         try:
             config_path = _validate_path_value(config, "--config")
         except ValueError as exc:
-            return _fail_check(str(exc), "Pass the pilot.toml path printed by prepare-gpui.py.")
+            return _fail_check(str(exc), "Pass the pilot.toml path printed by prepare-gpui.py.", spec)
         if not config_path.is_file():
             return _fail_check(
                 f"missing --config file: {config_path}",
                 "Run `python3 scripts/prepare-gpui.py` and pass its printed pilot.toml path.",
+                spec,
             )
 
     manifest_path = app_path / CARGO_TOML
@@ -541,28 +757,40 @@ def check_app(
         return _fail_check(
             f"missing {CARGO_TOML} in {app_path}",
             f"Pass the directory containing your app's {CARGO_TOML} (expected {manifest_path}).",
+            spec,
         )
 
     app_manifest = _load_toml(manifest_path)
     ws_dir, ws_manifest = _find_enclosing_workspace(app_path, app_manifest)
 
-    patch_err = _check_all_patch_conflicts(app_manifest, manifest_path, app_path, ws_dir, ws_manifest)
+    patch_err = _check_all_patch_conflicts(app_manifest, manifest_path, app_path, ws_dir, ws_manifest, spec)
     if patch_err is not None:
         return patch_err
 
-    lock_path, lock_gpui = _find_lock_gpui(app_path, ws_dir)
-    dep = _resolve_dep(app_manifest, ws_manifest, "gpui")
+    if spec.name == "gpui" and _gpui_kit_has_gpui_fast(app_manifest, ws_manifest):
+        return _fail_check(
+            f"gpui-kit in {manifest_path} enables the `gpui-fast` feature; "
+            f"pilot.toml for `{spec.crate}` will not patch `gpui-fast`",
+            f"Re-run with `--target gpui-fast`, or remove the `gpui-fast` feature "
+            f"from `gpui-kit` in {manifest_path}.",
+            spec,
+        )
+
+    lock_path, lock_gpui = _find_lock_gpui(app_path, ws_dir, spec)
+    dep, dep_manifest_path = _resolve_target_dep(app_manifest, manifest_path, ws_dir, ws_manifest, spec)
 
     if dep is None and lock_gpui is None:
-        missing_err = _handle_missing_gpui(app_path, app_manifest, ws_manifest, manifest_path, lock_path)
+        missing_err = _handle_missing_gpui(
+            app_path, app_manifest, ws_manifest, manifest_path, lock_path, spec
+        )
         if missing_err is not None:
             return missing_err
     else:
-        manifest_err = _check_manifest_gpui(dep, manifest_path)
+        manifest_err = _check_manifest_gpui(dep, dep_manifest_path, spec)
         if manifest_err is not None:
             return manifest_err
 
-        lock_err = _check_lock_gpui(lock_gpui, lock_path, manifest_path)
+        lock_err = _check_lock_gpui(lock_gpui, lock_path, dep_manifest_path, spec)
         if lock_err is not None:
             return lock_err
 
@@ -585,20 +813,23 @@ def check_app(
             features,
             allow_missing_target=implicit_tree,
             read_only=implicit_tree,
+            target=spec,
         )
         if tree_err is not None:
             return tree_err
 
-    print(f"ok: {app_path} is compatible with gpui {VERSION} [patch.crates-io]")
+    print(f"ok: {app_path} is compatible with {spec.crate} {spec.version} [patch.crates-io]")
     return 0
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=str, help="use a local gpui-0.3.0.crate")
+    parser.add_argument("--target", choices=tuple(TARGETS), default=DEFAULT_TARGET,
+                        help="target crate to prepare or check (default: gpui)")
+    parser.add_argument("--archive", type=str, help="use a local .crate archive")
     parser.add_argument("--cache", type=str, default=str(ROOT / "target/pilot-sdk"))
     parser.add_argument("--check", type=str, metavar="APP_DIR",
-                        help="check an app directory for gpui 0.3.0 patch compatibility")
+                        help="check an app directory for patch compatibility")
     parser.add_argument("--config", type=str, metavar="PATH",
                         help="Cargo config file (pilot.toml) to pass to cargo tree during --check")
     parser.add_argument("--features", type=str, metavar="FEATURES",
@@ -613,6 +844,7 @@ if __name__ == "__main__":
                 config=args.config,
                 features=args.features,
                 run_cargo_tree=False if args.no_cargo_tree else None,
+                target=args.target,
             )
         )
-    print(prepare(args.archive, args.cache))
+    print(prepare(args.archive, args.cache, target=args.target))

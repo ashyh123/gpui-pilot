@@ -1,8 +1,8 @@
 //! Connection-scoped observation of one GPUI window and its current overlay.
 //! A pending read is completed by events. Heartbeats never draw or sample the UI.
+use crate::gpui::{AnyWindowHandle, App, Global, Keystroke, PlatformInput, Window};
 use crate::host::{HostSurface, UiReviewHost};
 use crate::protocol::{diff, token, PilotError};
-use gpui::{AnyWindowHandle, App, Global, Keystroke, PlatformInput, Window};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -222,7 +222,7 @@ struct Watch {
     scheduled: Cell<bool>,
     closed: Cell<bool>,
     pointer: RefCell<Pointer>,
-    close_subscription: RefCell<Option<gpui::Subscription>>,
+    close_subscription: RefCell<Option<crate::gpui::Subscription>>,
 }
 
 fn id(handle: AnyWindowHandle) -> u64 {
@@ -674,7 +674,7 @@ fn shortcut(k: &Keystroke) -> Option<String> {
     Some(parts.join("-"))
 }
 
-fn target(w: &Window, p: Option<gpui::Point<gpui::Pixels>>) -> Option<String> {
+fn target(w: &Window, p: Option<crate::gpui::Point<crate::gpui::Pixels>>) -> Option<String> {
     let (tree, focus, _) = w.ui_review_frame()?;
     if let Some(pos) = p {
         tree.nodes
@@ -727,7 +727,7 @@ impl Watch {
                 data
             }
             PlatformInput::Scroll(e) => {
-                let d = e.delta.pixel_delta(gpui::px(1.));
+                let d = e.delta.pixel_delta(crate::gpui::px(1.));
                 let t_us = self.started.elapsed().as_micros() as u64;
                 let surface = id(w.window_handle());
                 let unit = if e.delta.precise() { "px" } else { "lines" };
