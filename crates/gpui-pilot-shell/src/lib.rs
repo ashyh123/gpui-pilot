@@ -1,19 +1,10 @@
 //! Native Shell adapter and automated bug-capture plugin for GPUI Pilot.
 
-#[cfg(all(feature = "gpui", feature = "gpui-fast"))]
-compile_error!("features `gpui` and `gpui-fast` are mutually exclusive");
-
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui"
+    any(feature = "gpui", feature = "gpui-fast")
 ))]
-pub(crate) use ::gpui;
-#[cfg(all(
-    any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui-fast",
-    not(feature = "gpui")
-))]
-pub(crate) use gpui_fast as gpui;
+pub(crate) use gpui_pilot::__gpui as gpui;
 
 /// Whether automated bug capture is active for this build configuration.
 pub const fn is_capture_enabled() -> bool {

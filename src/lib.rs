@@ -7,13 +7,20 @@ compile_error!("features `gpui` and `gpui-fast` are mutually exclusive");
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "gpui"
 ))]
-pub(crate) use ::gpui;
+#[doc(hidden)]
+pub use ::gpui as __gpui;
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    any(feature = "gpui", feature = "gpui-fast")
+))]
+pub(crate) use __gpui as gpui;
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
     feature = "gpui-fast",
     not(feature = "gpui")
 ))]
-pub(crate) use gpui_fast as gpui;
+#[doc(hidden)]
+pub use gpui_fast as __gpui;
 
 // Feature-unify the upstream platform backend with the app.
 #[cfg(all(
