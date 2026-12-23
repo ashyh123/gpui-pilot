@@ -111,6 +111,9 @@ pub type RpcResponder = Box<dyn FnOnce(Result<Value, PilotError>) + Send + 'stat
 /// Request handler for [`UnixRpcServer`].
 pub type RpcHandler = Arc<dyn Fn(Value, RpcResponder) + Send + Sync + 'static>;
 
+/// Optional observer notified with each UI RPC request and its reply before returning to the client.
+pub type RpcObserver = Arc<dyn Fn(&Value, &Result<Value, PilotError>) + Send + Sync + 'static>;
+
 type ScopedRequest = (u64, Option<(Value, RpcResponder)>);
 
 fn write_reply(
@@ -254,7 +257,19 @@ impl UnixRpcServer {
     where
         F: Fn(Value, RpcResponder) + Send + Sync + 'static,
     {
-        Self::bind_scoped(config, move |(_, request)| {
+        Self::bind_with_observer(config, None, handler)
+    }
+
+    /// Bind a private local IPC endpoint with an optional [`RpcObserver`] invoked before each reply.
+    pub fn bind_with_observer<F>(
+        config: ServerConfig,
+        observer: Option<RpcObserver>,
+        handler: F,
+    ) -> Result<Self, PilotError>
+    where
+        F: Fn(Value, RpcResponder) + Send + Sync + 'static,
+    {
+        Self::bind_scoped(config, observer, move |(_, request)| {
             if let Some((params, respond)) = request {
                 handler(params, respond);
             }
@@ -263,6 +278,7 @@ impl UnixRpcServer {
 
     fn bind_scoped(
         config: ServerConfig,
+        observer: Option<RpcObserver>,
         handler: impl Fn(ScopedRequest) + Send + Sync + 'static,
     ) -> Result<Self, PilotError> {
         let listener = Arc::new(TransportListener::bind(&config.socket_path)?);
@@ -286,6 +302,7 @@ impl UnixRpcServer {
                         Ok(stream) => {
                             let cfg = Arc::clone(&config_arc);
                             let h = Arc::clone(&handler_arc);
+                            let obs = observer.clone();
                             let sd = Arc::clone(&shutdown_bg);
                             if let Ok(handle) = thread::Builder::new()
                                 .name("gpui-pilot-conn".to_owned())
@@ -298,7 +315,17 @@ impl UnixRpcServer {
                                         stream,
                                         cfg,
                                         Arc::new(move |params, respond| {
-                                            send((id, Some((params, respond))));
+                                            let wrapped: RpcResponder = match obs.clone() {
+                                                Some(observer) => {
+                                                    let params_copy = params.clone();
+                                                    Box::new(move |res| {
+                                                        observer(&params_copy, &res);
+                                                        respond(res);
+                                                    })
+                                                }
+                                                None => respond,
+                                            };
+                                            send((id, Some((params, wrapped))));
                                         }),
                                         sd,
                                     );
@@ -406,6 +433,7 @@ mod gpui_server {
         config: ServerConfig,
         install_prompt: bool,
         background_mode: bool,
+        observer: Option<RpcObserver>,
     }
 
     impl PilotServerBuilder {
@@ -414,6 +442,7 @@ mod gpui_server {
                 config: ServerConfig::new(socket_path),
                 install_prompt: true,
                 background_mode: false,
+                observer: None,
             }
         }
 
@@ -423,6 +452,7 @@ mod gpui_server {
                 config,
                 install_prompt: true,
                 background_mode,
+                observer: None,
             })
         }
 
@@ -441,6 +471,12 @@ mod gpui_server {
             self
         }
 
+        /// Attach an [`RpcObserver`] notified for every UI RPC request and response.
+        pub fn with_observer(mut self, observer: RpcObserver) -> Self {
+            self.observer = Some(observer);
+            self
+        }
+
         pub fn start<H: UiReviewHost>(
             self,
             host: H,
@@ -454,7 +490,7 @@ mod gpui_server {
             }
 
             let (tx, rx) = wake_queue::<ScopedRequest>();
-            let server = UnixRpcServer::bind_scoped(self.config, move |message| {
+            let server = UnixRpcServer::bind_scoped(self.config, self.observer, move |message| {
                 tx.send(message);
             })?;
 
@@ -789,5 +825,57 @@ mod tests {
         drop(tx2);
         assert!(*flag.0.lock().unwrap());
         assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn bind_with_observer_receives_ok_and_err_pairs() {
+        use super::{RpcObserver, ServerConfig, UnixRpcServer};
+        use crate::client::SocketClient;
+        use crate::protocol::PilotError;
+        use serde_json::{json, Value};
+
+        let dir = std::env::temp_dir().join(format!("gp-obs-{}", std::process::id()));
+        crate::transport::ensure_private_dir(&dir).expect("private dir");
+        let sock = crate::transport::default_auto_endpoint_path(&dir, "obs", std::process::id())
+            .expect("endpoint");
+        let seen: Arc<Mutex<Vec<(Value, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_obs = Arc::clone(&seen);
+        let observer: RpcObserver = Arc::new(move |params, res| {
+            seen_obs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((params.clone(), res.is_ok()));
+        });
+
+        let _server = UnixRpcServer::bind_with_observer(
+            ServerConfig::new(sock.clone()),
+            Some(observer),
+            |params, respond| {
+                if params.get("op").and_then(Value::as_str) == Some("list_windows") {
+                    respond(Ok(json!({ "windows": [] })));
+                } else {
+                    respond(Err(PilotError::bad_request("boom")));
+                }
+            },
+        )
+        .expect("bind");
+
+        let mut client = SocketClient::connect(&sock, "pilot").expect("connect");
+        let ok_res = client.call_ui(json!({ "op": "list_windows" }));
+        assert!(ok_res.is_ok());
+        let err_res = client.call_ui(json!({ "op": "observe" }));
+        assert!(err_res.is_err());
+
+        let log = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].0["op"], "list_windows");
+        assert!(log[0].1);
+        assert_eq!(log[1].0["op"], "observe");
+        assert!(!log[1].1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
