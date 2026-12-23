@@ -319,6 +319,11 @@ fn observe_surface<H: UiReviewHost>(
     cx: &mut App,
     capture: bool,
 ) -> Result<CapturedFrame> {
+    if capture && !crate::supports_capture() {
+        return Err(PilotError::failed(
+            "Offscreen capture is not supported on this platform backend (capabilities.capture = false)",
+        ));
+    }
     let (layer, input) = match &surface.overlay {
         Some(ov) => (ov.layer, ov.window),
         None => (host.primary_layer(), surface.primary),
@@ -400,18 +405,25 @@ fn observe_surface<H: UiReviewHost>(
         }
     }
 
+    let mut value = json!({
+        "ready": true,
+        "window": surface.primary.window_id().as_u64(),
+        "surface": input.window_id().as_u64(),
+        "layer": layer,
+        "frame": frames.last(),
+        "focus": focus,
+        "focus_state": focus_state,
+        "nodes": nodes,
+        "state": surface.state,
+    });
+    let shell_regions = host.shell_regions(cx);
+    if !shell_regions.is_empty() {
+        value["shell_regions"] = serde_json::to_value(shell_regions)
+            .map_err(|e| PilotError::failed(format!("Failed to serialize shell_regions: {e}")))?;
+    }
+
     Ok(CapturedFrame {
-        value: json!({
-            "ready": true,
-            "window": surface.primary.window_id().as_u64(),
-            "surface": input.window_id().as_u64(),
-            "layer": layer,
-            "frame": frames.last(),
-            "focus": focus,
-            "focus_state": focus_state,
-            "nodes": nodes,
-            "state": surface.state,
-        }),
+        value,
         base: base_image,
         overlay: overlay_layer,
     })

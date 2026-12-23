@@ -1,6 +1,6 @@
 # GPUI Pilot 开源计划书
 
-[English roadmap](../ROADMAP.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md) · [技术储备与设计备忘](archive/future-directions.zh-CN.md)
+[English roadmap](../ROADMAP.md) · [Native Shell 与自动捕 Bug 架构设计](native-shell-roadmap.zh-CN.md) · [中文入门](zh-CN.md) · [接入指南](embedding.md) · [发布问题追踪](release-issues.md) · [技术储备与设计备忘](archive/future-directions.zh-CN.md)
 
 **永久目标。** GPUI Pilot 是 **GPUI 生态里的 Playwright MCP / Chrome DevTools MCP**：以面向 Coding Agent / IDE 的自动化运行插件作为**产品入口**，以**极薄的原生 GPUI 底座**提供支撑。
 
@@ -8,13 +8,13 @@
 
 ## 范围与极薄底座边界
 
-Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。优先服务 macOS 上的 GPUI 开发构建，保持本地离线可用，不捆绑模型或云端账号。
+Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICENSE-MIT) 或 [Apache-2.0](../LICENSE-APACHE) 双许可证。极薄原生底座正从 macOS 扩展至跨端 GPUI 开发与测试构建（macOS / Linux / Windows，多端回归交由 Devin 云端环境验证），继续保持本地离线可用，不捆绑模型或云端账号。
 
-原生底座严格收敛在五个原子原语：**Observe（观测）**、**Act（交互）**、**Capture（截图）**、**Wait/Verify（等待与断言）**、**Guard（护栏）**。更高层的工作流（探索性巡检、焦点/无障碍/窄窗走查、测试草稿沉淀）全部交给 Coding Agent + Skill 层，不把爬虫或重型前端塞进底座。
+原生底座严格收敛在五个原子原语：**Observe（观测）**、**Act（交互）**、**Capture（截图）**、**Wait/Verify（等待与断言）**、**Guard（护栏）**。更高层的工作流（探索性巡检、焦点/无障碍/窄窗走查、测试草稿沉淀）全部交给 Coding Agent + Skill 层，不把爬虫或重型前端塞进底座。Native Shell 适配与自动捕 Bug 规则放在同仓独立的分层 crate/模块（`gpui-pilot-shell`）中，构建在核心底座之上，不膨胀 `gpui-pilot` 核心，也不重复造 `nsh-testing` 等框架自带的 test runner。
 
 ## 已有验证
 
-在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）、`markverse-app/markverse` 与纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`，2 次 clean-launch，无 `gpui-kit` / `gpui-component`）的试用并记录在[发布问题追踪](release-issues.md)，其中 `markverse-app/markverse` 的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)（达成采用验收标准（1））；外部独立复现与后续改动中的持续复用仍有待验证。
+在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）、`markverse-app/markverse` 与纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`，2 次 clean-launch，无 `gpui-kit` / `gpui-component`）的试用并记录在[发布问题追踪](release-issues.md)，其中两项外部修复已合并——`markverse-app/markverse` 的设置页无障碍修复（[markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)）与 `Y-ASLant/ElegantClipboard` 的引导页裁切及 macOS 快捷键提示修复（[Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215)，`2026-12-22`，Windows/Ubuntu/macOS CI 全绿）——达成采用验收标准（1）；外部独立复现与后续改动中的持续复用仍有待验证。
 
 ## 第一阶段　先让极薄底座完全可信
 
@@ -38,6 +38,22 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - [x] 扩展 `scripts/prepare-gpui.py --check`，在清单检查之外核对 Cargo 实际依赖解析结果（`cargo tree`），并补充针对 `gpui-pre`、fork 与 vendored GPUI 的 `git apply --3way` 实用指南（见 [接入指南](embedding.md#patching-gpui-pre-forks-or-vendored-gpui)）。
 - [ ] 优先向 GPUI 上游提交最窄且零热路径开销的 PR（`Window::dispatch_text_input`，已提交 [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841)，PR 包见 [patches/upstream/README.md](../patches/upstream/README.md)），随后推进本地 A11y 帧读取；一旦受支持的 GPUI 版本提供等价能力即移除对应补丁。
 
+## 第四阶段　GPUI 跨端底座与 Devin 多端验证
+
+详细架构蓝图见 [Native Shell 与自动捕 Bug 架构设计](native-shell-roadmap.zh-CN.md)。
+
+- [x] **4.1 跨端传输与实例发现**：抽象 `src/transport/`（macOS/Linux 使用 Unix Domain Socket + peercred 鉴权；Windows 使用 Named Pipe + 同用户 ACL），同步跨端化 [src/discovery.rs](../src/discovery.rs) 与 `LazySession`。*（已在 macOS `96/96` 与 Devin Windows Server 2022 `x86_64-pc-windows-msvc` `95/95` 双端实机全绿通过，0 告警。）*
+- [x] **4.2 平台后端解耦与能力协商**：移除 [src/lib.rs](../src/lib.rs) 与 [src/server.rs](../src/server.rs) 中硬编码的 `#[cfg(all(target_os = "macos", feature = "gpui"))]` 门控，在 [Cargo.toml](../Cargo.toml) 中按目标平台接入 `gpui_platform_{macos,linux,windows}`；握手协议增加能力声明（如 `capture: bool`），当某端离屏截图暂不可用时，仍可完整运行树观测与带护栏交互。
+- [x] **4.3 多订阅时间线与可扩展协议（RT-05）**：解除 [src/timeline.rs](../src/timeline.rs) 每窗单订阅限制，并放宽 [src/client/wire.rs](../src/client/wire.rs) 对未知字段的硬断连策略，使 `--follow`、MCP 客户端与内嵌 Bug 捕捉插件可同时订阅事件流。
+- [x] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。*（`scripts/verify-cross-platform.py --mode all` 已在 macOS `RUSTUP_TOOLCHAIN=1.100.0` 下 **18/18** 通过，并在 Devin Windows Server 2022（`20c6d6a`，LF 干净检出）下 **18/18** 通过：后台隐藏窗口恢复 9 个节点、`doctor` 零告警、`620x580` 初始截图与前台逐字节一致（SHA-256 `e513ce1b…`）。`.gitattributes`（`*.patch text eol=lf`）已落地以兼容 Windows `core.autocrlf=true` 检出；Linux 云端回归尚未执行。）*
+
+## 第五阶段　Native Shell 适配与自动 Bug 捕捉插件
+
+- [x] **5.1 同仓分层插件边界（`gpui-pilot-shell`）**：将 Native Shell 语义适配与 Bug 捕捉检测器放在同仓独立分层 crate/模块中，基于 `gpui-pilot` 的稳定 trait 与事件流构建；聚焦 Guard 护栏、因果时间线与自动捕 Bug，不重复造 `nsh-testing`、`kittest` 等框架自带的 test runner。*（已落地 `crates/gpui-pilot-shell`，根 `Cargo.toml` 保留 `default-members = ["."]`。）*
+- [x] **5.2 Native Shell 宿主协议扩展**：扩展 `UiReviewHost`（[src/host.rs](../src/host.rs)）与 [src/prompt.rs](../src/prompt.rs)，支持上报窗口角色（`primary` / `panel` / `modal`）、自定义标题栏/浮层元信息，以及非 GPUI 区域显式声明（内嵌 WebView、终端画布、OS 原生菜单/弹窗），避免自动化与检测误报。*（已新增 `WindowRole`、`ShellRegion`、`RegionBounds`、`WindowInfo.window_role` 及 `UiReviewHost::shell_regions` 并接入 `observe_surface`。）*
+- [x] **5.3 被动式“黑匣子”内嵌插件（`pilot-bug-capture`）**：作为可选的 debug/测试构建 feature 接入，关闭时热路径零开销；内置最近 N 步脱敏事件环形缓冲区、Rust `panic` hook 与壳层错误通道，首批落地 4 类高信噪比确定性检测器：（1）崩溃/未捕获异常关联、（2）焦点黑洞/弹窗逃逸、（3）可交互控件被遮挡或零尺寸（窄窗/DPI）、（4）死点击（Dead Click，带白名单并严格遵守 RT-03 观测者效应约束）。
+- [x] **5.4 脱敏 Bug Bundle 导出与主动 AI 巡检 Skill**：触发异常时自动导出自包含脱敏产物（`summary.json`、`timeline.html`、最后一帧 PNG、可编辑的最小复现 `--batch` JSONL 草稿，严禁落盘密码与明文输入），并交付可在本地与 Devin 运行的 Native Shell MCP/Skill 巡检套件。*（已落地 `crates/gpui-pilot-shell/src/bundle.rs` 与 [skills/gpui-pilot-shell/SKILL.md](../skills/gpui-pilot-shell/SKILL.md)。）*
+
 ## 暂缓项与重启门控
 
 | 暂缓投入项 | 当前暂缓理由 | 硬性重启条件 |
@@ -46,7 +62,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 | 重型时光机 Web 查看器 / 多语言代码生成 | 尚未证实 `steps.json`、可编辑 JSONL 草稿与轻量 `timeline.html` 解释不清问题 | 出现具体外部复验案例表明现有摘要和 JSONL 无法定位原因，或用户明确需要生成 Rust 测试 |
 | 通用 AST/CST 补丁器（`cargo-pilot`） | 语法锚点命中不等于绘制生命周期语义等价 | 至少 2 个活跃外部项目卡在同一处补丁适配，且具备行为等价验证测试 |
 | `PasswordInput` 自动化与分级鉴权 | 明文输入可能落入 `steps.json`、报告或截图 | 先验证敏感内容绝不进入任何导出物、MCP 输出与截图 |
-| macOS 锁屏离屏补丁、Linux/Windows CI、NDP、DST、视觉回写 Rust | macOS 核心 IDE/Agent 高频复用尚未跑通 | 活跃 GPUI IDE/Agent 用户明确被 CI 阻塞，或出现第二个后端维护者共同推进 |
+| macOS 锁屏离屏补丁、NDP、DST、视觉回写 Rust | macOS 核心 IDE/Agent 高频复用尚未跑通 | 活跃 GPUI IDE/Agent 用户明确受阻，或出现第二个后端维护者共同推进 |
 
 ## 试用记录
 

@@ -1,0 +1,15 @@
+[package]
+name = "gpui-pilot-shell"
+version = "0.1.2"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Native Shell adapter and automated bug-capture plugin for GPUI Pilot."
+
+[features]
+default = []
+pilot-bug-capture = []
+
+[dependencies]
+gpui-pilot = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

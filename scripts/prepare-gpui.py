@@ -2,13 +2,15 @@
 """Prepare an isolated GPUI 0.3.0 source tree. Print a Cargo --config path."""
 import argparse
 import hashlib
+import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 
 if sys.version_info < (3, 11):
     sys.exit(
@@ -45,19 +47,20 @@ def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
     real_str = os.path.realpath(raw_path)
     if Path(real_str).is_symlink():
         raise ValueError(f"Invalid {label} path: symlinks are not allowed ({real_str})")
-    cwd_base = os.path.realpath(os.getcwd())
-    root_base = os.path.realpath(ROOT)
-    tmp_base = os.path.realpath(tempfile.gettempdir())
-    home_base = os.path.realpath(Path.home())
-    if not (
-        real_str == cwd_base
-        or real_str.startswith(cwd_base + os.sep)
-        or real_str == root_base
-        or real_str.startswith(root_base + os.sep)
-        or real_str == tmp_base
-        or real_str.startswith(tmp_base + os.sep)
-        or real_str == home_base
-        or real_str.startswith(home_base + os.sep)
+    norm_real = os.path.normcase(real_str)
+    allowed_bases = [
+        os.path.normcase(os.path.realpath(os.getcwd())),
+        os.path.normcase(os.path.realpath(ROOT)),
+        os.path.normcase(os.path.realpath(tempfile.gettempdir())),
+        os.path.normcase(os.path.realpath(Path.home())),
+    ]
+    if os.name == "posix":
+        posix_tmp = os.path.join(os.sep, "tmp")
+        if os.path.isdir(posix_tmp):
+            allowed_bases.append(os.path.normcase(os.path.realpath(posix_tmp)))
+    if not any(
+        norm_real == base or norm_real.startswith(base if base.endswith(os.sep) else base + os.sep)
+        for base in allowed_bases
     ):
         raise ValueError(f"Invalid {label} path: outside allowed directories ({real_str})")
     return Path(real_str)
@@ -114,6 +117,54 @@ def _read_verified_archive(path: Path, expected_sha256: str) -> bytes:
     return bytes(data)
 
 
+def _extract_crate_safely(archive_bytes: bytes, dest: Path) -> None:
+    """Safely extract a gzipped crate tarball, stripping the first path component."""
+    dest.mkdir(parents=True, exist_ok=True)
+    dest_real = os.path.realpath(dest)
+    dest_norm = os.path.normcase(dest_real)
+    dest_prefix = dest_norm if dest_norm.endswith(os.sep) else dest_norm + os.sep
+
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
+        for member in tar.getmembers():
+            if member.issym() or member.islnk() or member.isdev():
+                raise ValueError(f"Unsafe tar member type not allowed: {member.name!r}")
+            if not (member.isdir() or member.isfile()):
+                raise ValueError(f"Unsupported tar member type: {member.name!r}")
+
+            raw_name = member.name
+            if "\x00" in raw_name:
+                raise ValueError(f"Null byte not allowed in tar member name: {raw_name!r}")
+            posix_path = PurePosixPath(raw_name)
+            if (
+                posix_path.is_absolute()
+                or raw_name.startswith(("/", "\\"))
+                or bool(PureWindowsPath(raw_name).drive)
+                or "\\" in raw_name
+            ):
+                raise ValueError(f"Absolute or drive-prefixed tar member not allowed: {raw_name!r}")
+            parts = posix_path.parts
+            if ".." in parts:
+                raise ValueError(f"Path traversal not allowed in tar member: {raw_name!r}")
+            if len(parts) <= 1:
+                continue
+
+            target_real = os.path.realpath(dest.joinpath(*parts[1:]))
+            target_norm = os.path.normcase(target_real)
+            if not target_norm.startswith(dest_prefix):
+                raise ValueError(f"Tar member escapes destination directory: {raw_name!r}")
+
+            target = Path(target_real)
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                extracted = tar.extractfile(member)
+                if extracted is None:
+                    raise ValueError(f"Failed to extract regular tar member: {raw_name!r}")
+                with extracted, target.open("wb") as handle:
+                    shutil.copyfileobj(extracted, handle)
+
+
 def prepare(archive, cache):
     cache = _validate_cache_path(cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -127,7 +178,7 @@ def prepare(archive, cache):
     # Cargo interprets paths in a config file relative to its parent's parent.
     expected = f'[patch.crates-io]\ngpui = {{ path = {json.dumps(dest.name + "/gpui")} }}\n'
     if dest.exists():
-        if (dest.is_symlink() or not config.is_file() or config.read_text() != expected
+        if (dest.is_symlink() or not config.is_file() or config.read_text(encoding="utf-8") != expected
                 or not (dest / "gpui" / CARGO_TOML).is_file()):
             raise SystemExit(f"Unexpected cache contents at {dest}. Choose a fresh --cache.")
         return config
@@ -142,16 +193,15 @@ def prepare(archive, cache):
             archive_bytes = _read_verified_archive(downloaded, SHA256)
         tree = stage / "sdk/gpui"
         tree.mkdir(parents=True)
-        subprocess.run(["tar", "-xz", "--strip-components", "1"],
-                       cwd=tree, input=archive_bytes, check=True)
+        _extract_crate_safely(archive_bytes, tree)
         # Run git outside the enclosing checkout so a patch cannot silently skip src/.
         env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE")}
         env["GIT_CEILING_DIRECTORIES"] = str(tree.parent)
-        subprocess.run(["git", "apply", "--whitespace=error", str(PATCH)],
+        subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=error", str(PATCH)],
                        cwd=tree, env=env, check=True)
-        if "pub fn set_ui_review_listener" not in (tree / "src/window.rs").read_text():
+        if "pub fn set_ui_review_listener" not in (tree / "src/window.rs").read_text(encoding="utf-8"):
             raise SystemExit("Pilot hooks were not applied")
-        (tree.parent / config.name).write_text(expected)
+        (tree.parent / config.name).write_text(expected, encoding="utf-8")
         tree.parent.rename(dest)
     return config
 
@@ -394,7 +444,7 @@ def _check_cargo_tree(
         cmd.append("--locked")
 
     try:
-        result = subprocess.run(cmd, text=True, capture_output=True, check=False)
+        result = subprocess.run(cmd, text=True, encoding="utf-8", capture_output=True, check=False)
     except FileNotFoundError:
         return _fail_check(
             "cargo executable not found while running cargo tree",

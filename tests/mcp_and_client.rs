@@ -3,16 +3,16 @@ mod common;
 use common::TempDir;
 use gpui_pilot::client::LazySession;
 use gpui_pilot::mcp::{handle_message_lazy, MCP_PROTOCOL_VERSION};
+use gpui_pilot::transport::TransportListener;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
 use std::process::{Command, Stdio};
 use std::thread;
 
 #[test]
 fn mcp_server_works_lazily_without_running_socket() {
     let dir = TempDir::new("gp-lazy");
-    let socket = dir.path().join("missing.sock");
+    let socket = dir.endpoint("missing.sock");
     let out_dir = dir.path().join("out");
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_gpui-pilot"))
@@ -116,14 +116,14 @@ fn mcp_server_works_lazily_without_running_socket() {
 #[test]
 fn mcp_wait_for_and_reconnect_over_unix_socket() {
     let dir = TempDir::new("gp-sock");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
 
-    let listener = UnixListener::bind(&socket).expect("bind unix socket");
+    let listener = TransportListener::bind(&socket).expect("bind listener");
     let server = thread::spawn(move || {
         // Connection 1: frame 1 has no TextInput, frame 2 has focused TextInput,
         // and the next observe closes the connection to simulate a host restart.
-        let (stream1, _) = listener.accept().expect("accept conn 1");
+        let stream1 = common::accept_stream(&listener);
         let mut reader1 = BufReader::new(stream1.try_clone().expect("clone conn 1"));
         let mut writer1 = stream1;
         let mut observe_count = 0usize;
@@ -190,7 +190,7 @@ fn mcp_wait_for_and_reconnect_over_unix_socket() {
         }
 
         // Connection 2: TextInput is now gone.
-        let (stream2, _) = listener.accept().expect("accept conn 2");
+        let stream2 = common::accept_stream(&listener);
         let mut reader2 = BufReader::new(stream2.try_clone().expect("clone conn 2"));
         let mut writer2 = stream2;
         loop {
@@ -314,12 +314,12 @@ fn mcp_wait_for_and_reconnect_over_unix_socket() {
 #[test]
 fn settle_waits_for_token_and_state_stability_with_identical_bounds() {
     let dir = TempDir::new("gp-settle");
-    let socket = dir.path().join("settle.sock");
+    let socket = dir.endpoint("settle.sock");
     let out_dir = dir.path().join("out");
 
-    let listener = UnixListener::bind(&socket).expect("bind unix socket");
+    let listener = TransportListener::bind(&socket).expect("bind listener");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = common::accept_stream(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         let mut observe_count = 0usize;
@@ -396,12 +396,12 @@ fn settle_waits_for_token_and_state_stability_with_identical_bounds() {
 #[test]
 fn mcp_windows_and_select_window_route_subsequent_snapshots() {
     let dir = TempDir::new("gp-win");
-    let socket = dir.path().join("win.sock");
+    let socket = dir.endpoint("win.sock");
     let out_dir = dir.path().join("out");
 
-    let listener = UnixListener::bind(&socket).expect("bind unix socket");
+    let listener = TransportListener::bind(&socket).expect("bind listener");
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
+        let stream = common::accept_stream(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone"));
         let mut writer = stream;
         let mut seen_windows: Vec<Option<u64>> = Vec::new();
@@ -545,12 +545,12 @@ fn mcp_windows_and_select_window_route_subsequent_snapshots() {
 #[test]
 fn action_closing_pinned_window_unpins_and_falls_back_to_primary() {
     let dir = TempDir::new("gp-close-pin");
-    let sock_path = dir.path().join("mock.sock");
+    let sock_path = dir.endpoint("mock.sock");
     let out_dir = dir.path().join("out");
-    let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+    let listener = TransportListener::bind(&sock_path).expect("bind mock listener");
 
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept client");
+        let stream = common::accept_stream(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
         let mut writer = stream;
         let mut window_2_open = true;
@@ -655,12 +655,12 @@ fn action_closing_pinned_window_unpins_and_falls_back_to_primary() {
 #[test]
 fn action_closing_pinned_window_with_expect_does_not_verify_against_fallback_window() {
     let dir = TempDir::new("gp-cpe");
-    let sock_path = dir.path().join("m.sock");
+    let sock_path = dir.endpoint("m.sock");
     let out_dir = dir.path().join("out");
-    let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
+    let listener = TransportListener::bind(&sock_path).expect("bind mock listener");
 
     let server = thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept client");
+        let stream = common::accept_stream(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
         let mut writer = stream;
         let mut window_2_open = true;

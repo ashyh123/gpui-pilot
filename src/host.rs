@@ -22,6 +22,8 @@ pub struct WindowInfo {
     pub title: String,
     pub focused: bool,
     pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_role: Option<String>,
 }
 
 pub trait UiReviewHost: Send + Sync + 'static {
@@ -44,6 +46,12 @@ pub trait UiReviewHost: Send + Sync + 'static {
         serde_json::json!({})
     }
 
+    /// Non-GPUI regions (e.g. embedded WebViews, terminal canvases, OS native menus)
+    /// that automated actions and bug-capture detectors should exclude.
+    fn shell_regions(&self, _cx: &gpui::App) -> Vec<crate::protocol::ShellRegion> {
+        Vec::new()
+    }
+
     fn list_windows(&self, cx: &gpui::App) -> Vec<WindowInfo> {
         let Ok(surface) = self.surface(cx) else {
             return Vec::new();
@@ -56,6 +64,7 @@ pub trait UiReviewHost: Send + Sync + 'static {
             title: String::new(),
             focused,
             active: true,
+            window_role: None,
         }]
     }
 
@@ -146,6 +155,7 @@ impl UiReviewHost for SimpleHost {
                 title: String::new(),
                 focused: active.is_some_and(|a| a == handle),
                 active: ix == 0,
+                window_role: None,
             })
             .collect()
     }

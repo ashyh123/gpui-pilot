@@ -188,14 +188,14 @@ fn cli_help_and_subcommand_help() {
 #[test]
 fn cli_doctor_windows_snapshot_find_click_wait_press_and_env_fallback() {
     let dir = TempDir::new("gp-cli");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let sock_s = sock.to_str().unwrap();
     let out_s = out_dir.to_str().unwrap();
     let (_server, state) = spawn_mock_host(sock.clone());
 
     // doctor (unreachable socket fails with actionable hint)
-    let missing_sock = dir.path().join("nope.sock");
+    let missing_sock = dir.endpoint("nope.sock");
     let bad_doc = run_cli(&["doctor", "--socket", missing_sock.to_str().unwrap()]);
     assert!(!bad_doc.status.success());
     assert!(
@@ -324,7 +324,7 @@ fn cli_doctor_windows_snapshot_find_click_wait_press_and_env_fallback() {
 #[test]
 fn cli_mcp_initialize_and_tools_list() {
     let dir = TempDir::new("gp-cli-mcp");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, _state) = spawn_mock_host(sock.clone());
 
@@ -474,7 +474,7 @@ fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
     );
 
     // 2. Missing socket file
-    let missing_sock = dir.path().join("missing.sock");
+    let missing_sock = dir.endpoint("missing.sock");
     let missing_out = run_cli(&["doctor", "--socket", missing_sock.to_str().unwrap()]);
     assert!(!missing_out.status.success());
     let missing_err = stderr_str(&missing_out);
@@ -497,18 +497,21 @@ fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
     );
 
     // 4. Stale socket (socket file exists, listener closed)
-    let stale_sock = dir.path().join("stale.sock");
+    #[cfg(unix)]
     {
-        let _listener = std::os::unix::net::UnixListener::bind(&stale_sock)
-            .expect("bind temporary unix listener");
+        let stale_sock = dir.endpoint("stale.sock");
+        {
+            let _listener = std::os::unix::net::UnixListener::bind(&stale_sock)
+                .expect("bind temporary unix listener");
+        }
+        let stale_out = run_cli(&["doctor", "--socket", stale_sock.to_str().unwrap()]);
+        assert!(!stale_out.status.success());
+        let stale_err = stderr_str(&stale_out);
+        assert!(
+            stale_err.contains("stale socket"),
+            "expected stale socket diagnostic, got:\n{stale_err}"
+        );
     }
-    let stale_out = run_cli(&["doctor", "--socket", stale_sock.to_str().unwrap()]);
-    assert!(!stale_out.status.success());
-    let stale_err = stderr_str(&stale_out);
-    assert!(
-        stale_err.contains("stale socket"),
-        "expected stale socket diagnostic, got:\n{stale_err}"
-    );
 
     // 5. --follow on missing socket uses connect_diagnostic
     let follow_out = run_cli(&["--follow", "--socket", missing_sock.to_str().unwrap()]);
@@ -523,8 +526,8 @@ fn cli_socket_diagnostics_missing_non_socket_stale_and_follow() {
 #[test]
 fn cli_unstable_id_diagnostics_in_doctor_snapshot_and_find() {
     let dir = TempDir::new("gp-cli-id-diag");
-    let bad_sock = dir.path().join("unstable.sock");
-    let good_sock = dir.path().join("stable.sock");
+    let bad_sock = dir.endpoint("unstable.sock");
+    let good_sock = dir.endpoint("stable.sock");
     let out_dir = dir.path().join("out");
 
     let unstable_nodes = json!([
@@ -661,7 +664,7 @@ fn cli_unstable_id_diagnostics_in_doctor_snapshot_and_find() {
 #[test]
 fn cli_source_location_and_duplicate_id_diagnostics() {
     let dir = TempDir::new("gp-dup-id");
-    let sock = dir.path().join("diag.sock");
+    let sock = dir.endpoint("diag.sock");
     let out_dir = dir.path().join("out");
 
     let nodes = json!([
@@ -778,7 +781,7 @@ fn cli_source_location_and_duplicate_id_diagnostics() {
 #[test]
 fn doctor_forwards_window_and_passes_strict_operation_decoding() {
     let dir = TempDir::new("gp-cli-doc-win");
-    let sock = dir.path().join("doc-win.sock");
+    let sock = dir.endpoint("doc-win.sock");
     let seen_observe_params = Arc::new(Mutex::new(Vec::<Value>::new()));
     let seen_bg = Arc::clone(&seen_observe_params);
 
@@ -884,7 +887,7 @@ fn doctor_forwards_window_and_passes_strict_operation_decoding() {
 #[test]
 fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
     let dir = TempDir::new("gp-cli-doc-err");
-    let sock = dir.path().join("doc-err.sock");
+    let sock = dir.endpoint("doc-err.sock");
 
     let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
         if let Err(err) = common::validate_ui_operation(&params) {
@@ -950,6 +953,106 @@ fn doctor_reports_observe_failure_explicitly_without_swallowing_errors() {
     );
 }
 
+#[test]
+fn doctor_warns_on_empty_ui_tree() {
+    let dir = TempDir::new("gp-cli-doc-empty");
+    let sock = dir.endpoint("doc-empty.sock");
+    let _server = spawn_mock_host_with_nodes(sock.clone(), json!([]));
+    let sock_s = sock.to_str().unwrap();
+
+    // JSON mode must report diagnostics_checked: true, node_count: 0, and a warning
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        stderr_str(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    assert_eq!(parsed["node_count"], 0);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("observe returned 0 nodes")),
+        "expected empty UI tree warning in JSON, got: {parsed}"
+    );
+
+    // Text mode must print an explicit warning and hint
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(
+        text_out.status.success(),
+        "stderr: {}",
+        stderr_str(&text_out)
+    );
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: observe returned 0 nodes (empty UI tree)"),
+        "expected empty UI tree warning in text output, got:\n{text}"
+    );
+    assert!(
+        text.contains("hint: check that the window has non-zero viewport size and has rendered accessibility nodes"),
+        "expected empty UI tree hint in text output, got:\n{text}"
+    );
+}
+
+#[test]
+fn doctor_warns_on_root_only_ui_tree() {
+    let dir = TempDir::new("gp-cli-doc-root-only");
+    let sock = dir.endpoint("doc-root-only.sock");
+    let _server = spawn_mock_host_with_nodes(
+        sock.clone(),
+        json!([{
+            "key": "1",
+            "id": "window",
+            "role": "Window",
+            "name": "Files",
+            "bounds": [0, 0, 980, 621],
+            "focused": true,
+            "clickable": false,
+            "hit": false,
+            "token": "tok-win",
+            "children": []
+        }]),
+    );
+    let sock_s = sock.to_str().unwrap();
+
+    let json_out = run_cli(&["doctor", "--socket", sock_s, "--json"]);
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        stderr_str(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&stdout_str(&json_out)).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["window_count"], 1);
+    assert_eq!(parsed["diagnostics_checked"], true);
+    assert_eq!(parsed["node_count"], 1);
+    let warnings = parsed["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("only the root Window node")),
+        "expected root-only warning in JSON, got: {parsed}"
+    );
+
+    let text_out = run_cli(&["doctor", "--socket", sock_s]);
+    assert!(
+        text_out.status.success(),
+        "stderr: {}",
+        stderr_str(&text_out)
+    );
+    let text = stdout_str(&text_out);
+    assert!(
+        text.contains("warning: observe returned only the root Window node (0 child controls)"),
+        "expected root-only warning in text output, got:\n{text}"
+    );
+}
+
 fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) -> Output {
     let mut child = Command::new(BIN)
         .args([
@@ -980,7 +1083,7 @@ fn run_batch(sock: &std::path::Path, out_dir: &std::path::Path, lines: &[&str]) 
 #[test]
 fn cli_batch_reports_pass_and_failure_reasons_consistently() {
     let dir = TempDir::new("gp-batch-report");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let (_server, _state) = spawn_mock_host(sock.clone());
 
     // (a) expect passes
@@ -1171,7 +1274,7 @@ fn ref_for_id(snap: &Value, id: &str) -> String {
 #[test]
 fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
     let dir = TempDir::new("gp-shell-stale-report");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let (_server, state) = spawn_mock_host(sock.clone());
     state.lock().unwrap().enforce_guard = true;
 
@@ -1289,7 +1392,7 @@ fn cli_shell_report_distinguishes_recovered_incomplete_and_failed_stale_ref() {
 #[test]
 fn cli_batch_stale_ref_reports_failed() {
     let dir = TempDir::new("gp-batch-stale-report");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, state) = spawn_mock_host(sock.clone());
     state.lock().unwrap().enforce_guard = true;
@@ -1358,7 +1461,7 @@ fn cli_batch_stale_ref_reports_failed() {
 #[test]
 fn cli_screenshot_auto_increments_across_separate_invocations() {
     let dir = TempDir::new("gp-cli-shots-inc");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, _state) = spawn_mock_host(sock.clone());
 

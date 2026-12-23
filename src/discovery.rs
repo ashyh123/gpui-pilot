@@ -1,31 +1,27 @@
 //! Private per-user registry for local `gpui-pilot` instance discovery.
 
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::protocol::PilotError;
+use crate::transport;
 
 const REGISTRY_DIR_ENV: &str = "GPUI_PILOT_REGISTRY_DIR";
-const MAX_UNIX_SOCKET_PATH_BYTES: usize = 100;
 
-/// Metadata persisted for a live `gpui-pilot` Unix socket server.
+/// Metadata persisted for a live `gpui-pilot` IPC server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceRecord {
     pub pid: u32,
     pub uid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub app: String,
     pub socket: PathBuf,
     pub method: String,
     pub started_at_ms: u64,
-}
-
-fn current_uid() -> u32 {
-    unsafe { libc::geteuid() }
 }
 
 pub(crate) fn current_app_name() -> String {
@@ -46,59 +42,14 @@ fn now_ms() -> u64 {
 /// Return the per-user registry directory.
 ///
 /// Uses non-empty `GPUI_PILOT_REGISTRY_DIR` when set, otherwise
-/// `<temp_dir>/gpui-pilot-<euid>`.
+/// `<temp_dir>/gpui-pilot-<user_key>`.
 pub fn registry_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(REGISTRY_DIR_ENV) {
         if !dir.to_string_lossy().trim().is_empty() {
             return PathBuf::from(dir);
         }
     }
-    std::env::temp_dir().join(format!("gpui-pilot-{}", current_uid()))
-}
-
-/// Ensure `dir` exists as a real directory (not a symlink) owned by the current effective UID.
-/// Creates it with mode `0o700` when absent.
-fn ensure_private_registry_dir(dir: &Path) -> Result<(), PilotError> {
-    let my_uid = current_uid();
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if !meta.file_type().is_dir() {
-                return Err(PilotError::failed(format!(
-                    "registry path {} is not a real directory (refusing symlink or non-directory)",
-                    dir.display()
-                )));
-            }
-            if meta.uid() != my_uid {
-                return Err(PilotError::failed(format!(
-                    "registry directory {} is not owned by uid {my_uid}",
-                    dir.display()
-                )));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir).map_err(|err| {
-                PilotError::failed(format!("create registry dir {}: {err}", dir.display()))
-            })?;
-            let meta = fs::symlink_metadata(dir).map_err(|err| {
-                PilotError::failed(format!("inspect registry dir {}: {err}", dir.display()))
-            })?;
-            if !meta.file_type().is_dir() || meta.uid() != my_uid {
-                return Err(PilotError::failed(format!(
-                    "registry directory {} failed ownership check",
-                    dir.display()
-                )));
-            }
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|err| {
-                PilotError::failed(format!("chmod registry dir {}: {err}", dir.display()))
-            })?;
-            Ok(())
-        }
-        Err(e) => Err(PilotError::failed(format!(
-            "inspect registry dir {}: {e}",
-            dir.display()
-        ))),
-    }
+    std::env::temp_dir().join(format!("gpui-pilot-{}", transport::current_user_key()))
 }
 
 /// Removes the instance registration file when dropped.
@@ -118,14 +69,14 @@ impl Drop for RegistrationGuard {
     }
 }
 
-/// Register a bound Unix RPC server in [`registry_dir()`] with mode `0o600`.
+/// Register a bound RPC server in [`registry_dir()`] with private permissions.
 pub fn register_instance(
     socket: &Path,
     method: &str,
     app_name: Option<&str>,
 ) -> Result<RegistrationGuard, PilotError> {
     let dir = registry_dir();
-    ensure_private_registry_dir(&dir)?;
+    transport::ensure_private_dir(&dir)?;
 
     let app = app_name
         .map(str::trim)
@@ -133,20 +84,16 @@ pub fn register_instance(
         .map(ToOwned::to_owned)
         .unwrap_or_else(current_app_name);
     let pid = std::process::id();
-    let uid = current_uid();
-    let socket_path = if socket.is_relative() {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(socket))
-            .unwrap_or_else(|_| socket.to_path_buf())
-    } else {
-        socket.to_path_buf()
-    };
+    let uid = transport::current_user_id();
+    let user_key = transport::current_user_key();
+    let socket_path = transport::normalize_endpoint_path(socket);
 
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let record = InstanceRecord {
         pid,
         uid,
+        user: Some(user_key),
         app,
         socket: socket_path,
         method: method.to_owned(),
@@ -158,22 +105,7 @@ pub fn register_instance(
     let final_path = dir.join(format!("{pid}-{seq}.json"));
     let tmp_path = dir.join(format!(".{pid}-{seq}.tmp"));
 
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp_path)?;
-        file.write_all(&bytes)?;
-        file.flush()?;
-        drop(file);
-        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
-        fs::rename(&tmp_path, &final_path)?;
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
+    if let Err(e) = transport::write_private_file_atomic(&tmp_path, &final_path, &bytes) {
         let _ = fs::remove_file(&tmp_path);
         return Err(PilotError::failed(format!(
             "write instance record {}: {e}",
@@ -184,45 +116,28 @@ pub fn register_instance(
     Ok(RegistrationGuard { path: final_path })
 }
 
-fn process_alive(pid: u32) -> bool {
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-fn is_unix_socket(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
-}
-
-/// Scan [`registry_dir()`] for live instances owned by the current effective UID.
+/// Scan [`registry_dir()`] for live instances owned by the current user.
 ///
 /// Automatically deletes stale/dead-PID `.json` records owned by the current user
 /// and returns live instances sorted by `started_at_ms` descending.
 pub fn discover_instances() -> Vec<InstanceRecord> {
     let dir = registry_dir();
-    let my_uid = current_uid();
-    let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
-        return Vec::new();
-    };
-    if !dir_meta.file_type().is_dir() || dir_meta.uid() != my_uid {
+    if !transport::is_private_dir_owned_by_current_user(&dir) {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
     };
 
+    let my_uid = transport::current_user_id();
+    let my_user_key = transport::current_user_key();
     let mut live = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_file() || meta.uid() != my_uid {
+        if !transport::is_private_file_owned_by_current_user(&path) {
             continue;
         }
         let Ok(bytes) = fs::read(&path) else {
@@ -235,7 +150,12 @@ pub fn discover_instances() -> Vec<InstanceRecord> {
         if record.uid != my_uid {
             continue;
         }
-        if !process_alive(record.pid) || !is_unix_socket(&record.socket) {
+        if let Some(ref user) = record.user {
+            if user != &my_user_key {
+                continue;
+            }
+        }
+        if !transport::process_alive(record.pid) || !transport::is_live_endpoint(&record.socket) {
             let _ = fs::remove_file(&path);
             continue;
         }
@@ -347,33 +267,12 @@ fn sanitize_app_name(app_name: &str) -> String {
     }
 }
 
-/// Ensure the private registry directory exists and return `<registry_dir>/<sanitized-app>-<pid>.sock`.
+/// Ensure the private registry directory exists and return the default auto endpoint path.
 pub fn default_auto_socket_path(app_name: &str) -> Result<PathBuf, PilotError> {
     let dir = registry_dir();
-    ensure_private_registry_dir(&dir)?;
+    transport::ensure_private_dir(&dir)?;
 
     let pid = std::process::id();
-    let suffix = format!("-{pid}.sock");
-    let dir_bytes = dir.as_os_str().len() + 1; // + '/'
-    let remaining = MAX_UNIX_SOCKET_PATH_BYTES.saturating_sub(dir_bytes + suffix.len());
-    if remaining < 4 {
-        return Err(PilotError::failed(format!(
-            "registry directory path {} is too long for a Unix socket",
-            dir.display()
-        )));
-    }
-    let max_app_bytes = remaining.min(32);
-
-    let mut sanitized = sanitize_app_name(app_name);
-    if sanitized.len() > max_app_bytes {
-        sanitized.truncate(max_app_bytes);
-        let trimmed = sanitized.trim_end_matches('-');
-        sanitized = if trimmed.is_empty() {
-            "app".to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-    }
-
-    Ok(dir.join(format!("{sanitized}{suffix}")))
+    let sanitized = sanitize_app_name(app_name);
+    transport::default_auto_endpoint_path(&dir, &sanitized, pid)
 }

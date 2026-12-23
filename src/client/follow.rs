@@ -2,9 +2,8 @@
 use super::SocketClient;
 use crate::PilotError;
 use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 fn invalid() -> PilotError {
@@ -116,14 +115,8 @@ pub fn follow(
     let mut reader = TimelineReader::new(client, window);
     let first = reader.read()?;
     fs::create_dir_all(out).map_err(log_error)?;
-    let create = |name: &str| {
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(out.join(name))
-            .map_err(log_error)
-    };
+    let create =
+        |name: &str| crate::transport::create_private_file_new(&out.join(name)).map_err(log_error);
     let mut journal = create("timeline.jsonl")?;
     let mut md = create("timeline.md")?;
     let mut html = create("timeline.html")?;

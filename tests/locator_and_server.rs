@@ -7,7 +7,9 @@ use gpui_pilot::locator::{Expectation, Locator, WaitState};
 use gpui_pilot::protocol::{code, PilotError};
 use gpui_pilot::server::{env_server_config, ServerConfig, UnixRpcServer};
 use serde_json::{json, Value};
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -254,7 +256,7 @@ fn wait_state_and_expectation_builders() {
 #[test]
 fn typed_session_methods_work_against_unix_rpc_server() {
     let dir = TempDir::new("gp-typed");
-    let sock = dir.path().join("pilot.sock");
+    let sock = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let (_server, state) = spawn_fake_ui_server(sock.clone(), None);
 
@@ -342,7 +344,7 @@ fn typed_session_methods_work_against_unix_rpc_server() {
 #[test]
 fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     let dir = TempDir::new("gp-srv");
-    let sock = dir.path().join("nested/pilot.sock");
+    let sock = dir.endpoint("nested/pilot.sock");
     let hits = Arc::new(AtomicU64::new(0));
     let hits_bg = Arc::clone(&hits);
 
@@ -356,14 +358,17 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     .expect("bind server");
 
     // Parent dir 0700 and socket 0600
-    let dir_mode = fs::metadata(sock.parent().unwrap())
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    let sock_mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    assert_eq!(sock_mode, 0o600);
+    #[cfg(unix)]
+    {
+        let dir_mode = fs::metadata(sock.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let sock_mode = fs::metadata(&sock).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(sock_mode, 0o600);
+    }
 
     // hello, custom method, legacy dev_verify_ui alias, unknown method error
     let mut client = SocketClient::connect(&sock, "custom_pilot").expect("connect");
@@ -403,7 +408,8 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     }
     assert_eq!(hits.load(Ordering::SeqCst), 6);
 
-    // Cleanup on stop
+    // Cleanup on stop (drop client so Windows releases the named-pipe instance before rebind)
+    drop(client);
     server.stop();
     assert!(!sock.exists(), "socket should be removed on stop");
 
@@ -426,6 +432,7 @@ fn unix_rpc_server_protocol_permissions_concurrency_reconnect_and_cleanup() {
     assert!(!sock.exists(), "socket should be removed on drop");
 }
 
+#[cfg(unix)]
 #[test]
 fn binding_and_cleanup_preserve_files_links_and_replacement_servers() {
     let dir = TempDir::new("gp-guard");
@@ -512,4 +519,120 @@ fn env_server_config_parses_socket_method_and_background() {
     )
     .expect("socket should yield config");
     assert_eq!(cfg.method, "pilot");
+}
+
+#[test]
+fn type_into_autofocuses_unfocused_input_and_rejects_password_without_click() {
+    use std::sync::{Arc, Mutex};
+
+    struct State {
+        frame: u64,
+        focused_input: bool,
+        value: String,
+        ops: Vec<String>,
+    }
+
+    let dir = TempDir::new("gp-type-autofocus");
+    let sock = dir.endpoint("autofocus.sock");
+    let state = Arc::new(Mutex::new(State {
+        frame: 1,
+        focused_input: false,
+        value: String::new(),
+        ops: Vec::new(),
+    }));
+    let state_srv = Arc::clone(&state);
+
+    let _server = UnixRpcServer::bind(ServerConfig::new(sock.clone()), move |params, respond| {
+        if let Err(err) = common::validate_ui_operation(&params) {
+            respond(Err(PilotError::bad_request(err)));
+            return;
+        }
+        let mut st = state_srv.lock().unwrap();
+        let op = params.get("op").and_then(Value::as_str).unwrap_or("");
+        match op {
+            "list_windows" => respond(Ok(json!({
+                "windows": [{ "window": 100, "kind": "primary", "title": "Main", "focused": true, "active": true }]
+            }))),
+            "observe" => {
+                let inp_tok = format!("tok-inp-{}", st.focused_input);
+                respond(Ok(json!({
+                    "ready": true,
+                    "window": 100,
+                    "surface": 100,
+                    "layer": "primary",
+                    "frame": st.frame,
+                    "focus": "control",
+                    "focus_state": "a11y_node",
+                    "state": { "value": st.value },
+                    "nodes": [
+                        {
+                            "key": "1", "id": "window", "name": "Main", "role": "Window",
+                            "bounds": [0, 0, 800, 600], "focused": false, "clickable": false,
+                            "hit": false, "token": "tok-win", "children": ["2", "3"]
+                        },
+                        {
+                            "key": "2", "id": "search", "name": "Search", "role": "TextInput",
+                            "value": st.value, "bounds": [20, 20, 200, 32],
+                            "focused": st.focused_input, "clickable": true,
+                            "hit": true, "token": inp_tok, "children": []
+                        },
+                        {
+                            "key": "3", "id": "pwd", "name": "Password", "role": "PasswordInput",
+                            "bounds": [20, 70, 200, 32], "focused": false,
+                            "clickable": true, "hit": true, "token": "tok-pwd", "children": []
+                        }
+                    ]
+                })));
+            }
+            "click" => {
+                let ack_frame = st.frame;
+                st.ops.push("click".to_owned());
+                st.focused_input = true;
+                st.frame += 1;
+                respond(Ok(json!({ "dispatched": true, "frame": ack_frame })));
+            }
+            "type" => {
+                if !st.focused_input {
+                    respond(Err(PilotError::bad_request("Focus a plain text input first")));
+                    return;
+                }
+                let ack_frame = st.frame;
+                st.ops.push("type".to_owned());
+                st.value = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                st.frame += 1;
+                respond(Ok(json!({ "dispatched": true, "frame": ack_frame })));
+            }
+            other => respond(Err(PilotError::bad_request(format!("unexpected op: {other}")))),
+        }
+    })
+    .expect("bind autofocus mock");
+
+    let client = SocketClient::connect(&sock, "pilot").expect("connect");
+    let mut session = Session::new(client, dir.path().join("out")).expect("session");
+    session.snapshot().expect("initial snapshot");
+
+    // 1. PasswordInput must be rejected without clicking.
+    let err = session
+        .type_into(&Locator::id("pwd"), "secret")
+        .unwrap_err();
+    assert!(
+        err.message.contains("PasswordInput"),
+        "unexpected password error: {err}"
+    );
+    assert!(
+        state.lock().unwrap().ops.is_empty(),
+        "PasswordInput must not dispatch click or type"
+    );
+
+    // 2. Unfocused TextInput auto-clicks to focus, refreshes, and types in one call.
+    session
+        .type_into(&Locator::id("search"), "hello")
+        .expect("type_into unfocused input");
+    let st = state.lock().unwrap();
+    assert_eq!(st.ops, vec!["click", "type"]);
+    assert_eq!(st.value, "hello");
 }

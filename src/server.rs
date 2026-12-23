@@ -1,11 +1,7 @@
-//! Built-in Unix domain socket JSON-RPC server and optional GPUI foreground bridge.
+//! Built-in local IPC JSON-RPC server and optional GPUI foreground bridge.
 
 use serde_json::{json, Value};
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -13,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::protocol::PilotError;
+use crate::transport::{TransportListener, TransportStream};
 
 /// Configuration for [`UnixRpcServer`].
 #[derive(Debug, Clone)]
@@ -82,7 +79,13 @@ pub fn env_server_config(
     Some((config, bg))
 }
 
-#[cfg_attr(not(all(target_os = "macos", feature = "gpui")), allow(dead_code))]
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
 fn env_server_config_from_env() -> Option<(ServerConfig, bool)> {
     let mut socket = std::env::var_os("GPUI_PILOT_SOCKET");
     let has_explicit_socket = socket
@@ -110,112 +113,8 @@ pub type RpcHandler = Arc<dyn Fn(Value, RpcResponder) + Send + Sync + 'static>;
 
 type ScopedRequest = (u64, Option<(Value, RpcResponder)>);
 
-fn ensure_private_parent(socket_path: &Path) -> Result<(), PilotError> {
-    if let Some(parent) = socket_path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent).map_err(|e| {
-                PilotError::failed(format!("create socket dir {}: {e}", parent.display()))
-            })?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                PilotError::failed(format!("chmod socket dir {}: {e}", parent.display()))
-            })?;
-        }
-    }
-    Ok(())
-}
-
-/// Only remove a stale socket owned by this user. A typo in a caller's
-/// path must never turn an existing file or symlink into a socket.
-fn clear_stale_socket(path: &Path) -> Result<(), PilotError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(PilotError::failed(format!(
-                "inspect {}: {e}",
-                path.display()
-            )))
-        }
-    };
-    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
-        return Err(PilotError::failed(format!(
-            "refusing to replace {}",
-            path.display()
-        )));
-    }
-    match UnixStream::connect(path) {
-        Ok(_) => Err(PilotError::failed(format!(
-            "socket already in use: {}",
-            path.display()
-        ))),
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            remove_socket(path, (meta.dev(), meta.ino())).map_err(|e| {
-                PilotError::failed(format!("remove stale socket {}: {e}", path.display()))
-            })
-        }
-        Err(e) => Err(PilotError::failed(format!(
-            "check socket {}: {e}",
-            path.display()
-        ))),
-    }
-}
-
-fn remove_socket(path: &Path, identity: (u64, u64)) -> std::io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_socket() && (meta.dev(), meta.ino()) == identity {
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-#[cfg(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-fn peer_same_uid(stream: &UnixStream) -> bool {
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-    rc == 0 && uid == unsafe { libc::geteuid() }
-}
-
-#[cfg(target_os = "linux")]
-fn peer_same_uid(stream: &UnixStream) -> bool {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    rc == 0 && cred.uid == unsafe { libc::geteuid() }
-}
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly",
-    target_os = "linux"
-)))]
-fn peer_same_uid(_stream: &UnixStream) -> bool {
-    false
-}
-
 fn write_reply(
-    writer: &Arc<std::sync::Mutex<UnixStream>>,
+    writer: &Arc<std::sync::Mutex<TransportStream>>,
     id: Value,
     result: Result<Value, PilotError>,
 ) {
@@ -240,12 +139,12 @@ fn write_reply(
 }
 
 fn serve_connection(
-    stream: UnixStream,
+    stream: TransportStream,
     config: Arc<ServerConfig>,
     handler: RpcHandler,
     shutdown: Arc<AtomicBool>,
 ) {
-    if !peer_same_uid(&stream) {
+    if !stream.peer_same_user() {
         return;
     }
     // On macOS/BSD, accepted streams inherit O_NONBLOCK from a nonblocking listener.
@@ -302,6 +201,10 @@ fn serve_connection(
                     "protocol": 1,
                     "server": "gpui-pilot",
                     "version": env!("CARGO_PKG_VERSION"),
+                    "capabilities": {
+                        "capture": crate::supports_capture(),
+                        "multi_subscriber": true,
+                    },
                 })),
             );
             continue;
@@ -332,17 +235,21 @@ fn serve_connection(
     }
 }
 
-/// Cross-platform Unix domain socket JSON-RPC server with same-UID peer verification.
+/// Cross-platform local IPC JSON-RPC server with same-user peer verification.
 pub struct UnixRpcServer {
     socket_path: PathBuf,
-    socket_identity: (u64, u64),
+    listener: Arc<TransportListener>,
     shutdown: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
+    conn_threads: Arc<std::sync::Mutex<Vec<JoinHandle<()>>>>,
     _registration: Option<crate::discovery::RegistrationGuard>,
 }
 
+/// Platform-neutral alias for [`UnixRpcServer`].
+pub type RpcServer = UnixRpcServer;
+
 impl UnixRpcServer {
-    /// Bind a private Unix socket at `config.socket_path` and start serving requests.
+    /// Bind a private local IPC endpoint at `config.socket_path` and start serving requests.
     pub fn bind<F>(config: ServerConfig, handler: F) -> Result<Self, PilotError>
     where
         F: Fn(Value, RpcResponder) + Send + Sync + 'static,
@@ -358,24 +265,13 @@ impl UnixRpcServer {
         config: ServerConfig,
         handler: impl Fn(ScopedRequest) + Send + Sync + 'static,
     ) -> Result<Self, PilotError> {
-        ensure_private_parent(&config.socket_path)?;
-        clear_stale_socket(&config.socket_path)?;
-
-        let listener = UnixListener::bind(&config.socket_path).map_err(|e| {
-            PilotError::failed(format!("bind {}: {e}", config.socket_path.display()))
-        })?;
-        let metadata = fs::symlink_metadata(&config.socket_path)
-            .map_err(|e| PilotError::failed(format!("inspect bound socket: {e}")))?;
-        let socket_identity = (metadata.dev(), metadata.ino());
-        fs::set_permissions(&config.socket_path, fs::Permissions::from_mode(0o600)).map_err(
-            |e| PilotError::failed(format!("chmod {}: {e}", config.socket_path.display())),
-        )?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| PilotError::failed(format!("set_nonblocking: {e}")))?;
+        let listener = Arc::new(TransportListener::bind(&config.socket_path)?);
+        let listener_bg = Arc::clone(&listener);
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_bg = Arc::clone(&shutdown);
+        let conn_threads = Arc::new(std::sync::Mutex::new(Vec::<JoinHandle<()>>::new()));
+        let conn_threads_bg = Arc::clone(&conn_threads);
         let config_arc = Arc::new(config);
         let socket_path = config_arc.socket_path.clone();
         let registration =
@@ -386,12 +282,12 @@ impl UnixRpcServer {
             .name("gpui-pilot-accept".to_owned())
             .spawn(move || {
                 while !shutdown_bg.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
+                    match listener_bg.accept() {
+                        Ok(stream) => {
                             let cfg = Arc::clone(&config_arc);
                             let h = Arc::clone(&handler_arc);
                             let sd = Arc::clone(&shutdown_bg);
-                            let _ = thread::Builder::new()
+                            if let Ok(handle) = thread::Builder::new()
                                 .name("gpui-pilot-conn".to_owned())
                                 .spawn(move || {
                                     use std::sync::atomic::AtomicU64;
@@ -407,7 +303,13 @@ impl UnixRpcServer {
                                         sd,
                                     );
                                     h((id, None));
-                                });
+                                })
+                            {
+                                let mut threads =
+                                    conn_threads_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                threads.retain(|h| !h.is_finished());
+                                threads.push(handle);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(10));
@@ -425,9 +327,10 @@ impl UnixRpcServer {
 
         Ok(Self {
             socket_path,
-            socket_identity,
+            listener,
             shutdown,
             accept_thread: Some(accept_thread),
+            conn_threads,
             _registration: registration,
         })
     }
@@ -436,13 +339,22 @@ impl UnixRpcServer {
         &self.socket_path
     }
 
-    /// Stop accepting new connections, join the accept thread, and remove the socket file.
+    /// Stop accepting new connections, join the accept and connection threads, and clean up the endpoint.
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self._registration.take();
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
-            let _ = remove_socket(&self.socket_path, self.socket_identity);
+            self.listener.cleanup();
+        }
+        let handles: Vec<JoinHandle<()>> = self
+            .conn_threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect();
+        for handle in handles {
+            let _ = handle.join();
         }
     }
 }
@@ -453,7 +365,10 @@ impl Drop for UnixRpcServer {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "gpui"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    feature = "gpui"
+))]
 mod gpui_server {
     use super::*;
     use crate::engine::handle_request;
@@ -538,44 +453,32 @@ mod gpui_server {
                 cx.begin_background_ui_review();
             }
 
-            let (tx, rx) = std::sync::mpsc::channel::<ScopedRequest>();
+            let (tx, rx) = wake_queue::<ScopedRequest>();
             let server = UnixRpcServer::bind_scoped(self.config, move |message| {
-                let _ = tx.send(message);
+                tx.send(message);
             })?;
 
             let host = Arc::new(host);
-            let pump_task = cx.spawn(async move |cx| loop {
-                let mut disconnected = false;
-                loop {
-                    match rx.try_recv() {
-                        Ok((connection, Some((params, respond)))) => {
-                            let host_ref = Arc::clone(&host);
-                            cx.update(|cx| {
-                                if params["op"] == "timeline" {
-                                    crate::timeline::request(
-                                        connection, host_ref, params, cx, respond,
-                                    );
-                                } else {
-                                    handle_request(host_ref.as_ref(), params, cx, respond);
-                                }
-                            });
-                        }
-                        Ok((connection, None)) => {
-                            cx.update(|cx| crate::timeline::disconnect(connection, cx))
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            disconnected = true;
-                            break;
+            let pump_task = cx.spawn(async move |cx| {
+                while let Some(batch) = rx.recv_batch().await {
+                    for (connection, req) in batch {
+                        match req {
+                            Some((params, respond)) => {
+                                let host_ref = Arc::clone(&host);
+                                cx.update(|cx| {
+                                    if params["op"] == "timeline" {
+                                        crate::timeline::request(
+                                            connection, host_ref, params, cx, respond,
+                                        );
+                                    } else {
+                                        handle_request(host_ref.as_ref(), params, cx, respond);
+                                    }
+                                });
+                            }
+                            None => cx.update(|cx| crate::timeline::disconnect(connection, cx)),
                         }
                     }
                 }
-                if disconnected {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(10))
-                    .await;
             });
 
             Ok(PilotServerHandle {
@@ -628,5 +531,263 @@ mod gpui_server {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "gpui"))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    feature = "gpui"
+))]
 pub use gpui_server::{PilotServer, PilotServerBuilder, PilotServerHandle};
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeState<T> {
+    queue: std::collections::VecDeque<T>,
+    closed: bool,
+    waker: Option<std::task::Waker>,
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeSenderInner<T> {
+    state: Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+impl<T> Drop for WakeSenderInner<T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeSender<T> {
+    inner: Arc<WakeSenderInner<T>>,
+}
+
+impl<T> Clone for WakeSender<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+impl<T> WakeSender<T> {
+    fn send(&self, item: T) {
+        let waker = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.closed {
+                return;
+            }
+            guard.queue.push_back(item);
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct WakeReceiver<T> {
+    state: Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+impl<T> WakeReceiver<T> {
+    fn recv_batch(&self) -> RecvBatch<'_, T> {
+        RecvBatch { state: &self.state }
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+struct RecvBatch<'a, T> {
+    state: &'a Arc<std::sync::Mutex<WakeState<T>>>,
+}
+
+impl<T> std::future::Future for RecvBatch<'_, T> {
+    type Output = Option<Vec<T>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.queue.is_empty() {
+            let batch: Vec<T> = guard.queue.drain(..).collect();
+            return std::task::Poll::Ready(Some(batch));
+        }
+        if guard.closed {
+            return std::task::Poll::Ready(None);
+        }
+        let needs_update = guard
+            .waker
+            .as_ref()
+            .is_none_or(|existing| !existing.will_wake(cx.waker()));
+        if needs_update {
+            guard.waker = Some(cx.waker().clone());
+        }
+        std::task::Poll::Pending
+    }
+}
+
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "linux", target_os = "windows"),
+        feature = "gpui"
+    )),
+    allow(dead_code)
+)]
+fn wake_queue<T>() -> (WakeSender<T>, WakeReceiver<T>) {
+    let state = Arc::new(std::sync::Mutex::new(WakeState {
+        queue: std::collections::VecDeque::new(),
+        closed: false,
+        waker: None,
+    }));
+    let sender = WakeSender {
+        inner: Arc::new(WakeSenderInner {
+            state: Arc::clone(&state),
+        }),
+    };
+    let receiver = WakeReceiver { state };
+    (sender, receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wake_queue;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    struct FlagWaker {
+        pair: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            let (lock, cvar) = &*self.pair;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+    }
+
+    fn make_waker() -> (Waker, Arc<(Mutex<bool>, Condvar)>) {
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let waker = Waker::from(Arc::new(FlagWaker {
+            pair: Arc::clone(&pair),
+        }));
+        (waker, pair)
+    }
+
+    #[test]
+    fn wake_queue_wakes_pending_receiver_from_other_thread() {
+        let (tx, rx) = wake_queue::<u32>();
+        let (waker, flag) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = pin!(rx.recv_batch());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+
+        let start = Instant::now();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(5));
+            tx.send(42);
+        });
+
+        let (lock, cvar) = &*flag;
+        let guard = lock.lock().unwrap();
+        let (guard, timeout) = cvar
+            .wait_timeout_while(guard, Duration::from_secs(2), |woken| !*woken)
+            .unwrap();
+        assert!(!timeout.timed_out() && *guard);
+        drop(guard);
+        handle.join().unwrap();
+
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(Some(vec![42])));
+    }
+
+    #[test]
+    fn wake_queue_drains_multiple_items_in_fifo_order() {
+        let (tx, rx) = wake_queue::<&str>();
+        tx.send("first");
+        tx.send("second");
+        tx.send("third");
+        drop(tx);
+
+        let (waker, _) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert_eq!(
+            pin!(rx.recv_batch()).poll(&mut cx),
+            Poll::Ready(Some(vec!["first", "second", "third"]))
+        );
+        assert_eq!(pin!(rx.recv_batch()).poll(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn wake_queue_closes_only_after_last_sender_drops_and_wakes_receiver() {
+        let (tx1, rx) = wake_queue::<u8>();
+        let tx2 = tx1.clone();
+        let (waker, flag) = make_waker();
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = pin!(rx.recv_batch());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+
+        drop(tx1);
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Pending);
+        assert!(!*flag.0.lock().unwrap());
+
+        drop(tx2);
+        assert!(*flag.0.lock().unwrap());
+        assert_eq!(fut.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+}

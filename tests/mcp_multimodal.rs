@@ -6,10 +6,10 @@ use gpui_pilot::client::LazySession;
 use gpui_pilot::mcp::{
     format_compact_snapshot, handle_message_lazy, handle_message_with, tool_definitions,
 };
+use gpui_pilot::transport::TransportListener;
 use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Cursor, Write};
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::thread;
 
@@ -354,9 +354,9 @@ fn realistic_25_node_frame() -> Value {
 }
 
 fn spawn_mock_server(socket: PathBuf, png_b64: String, frame: Value) -> thread::JoinHandle<()> {
-    let listener = UnixListener::bind(&socket).expect("bind unix socket");
+    let listener = TransportListener::bind(&socket).expect("bind listener");
     thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept client");
+        let stream = common::accept_stream(&listener);
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
         let mut writer = stream;
         let mut line = String::new();
@@ -393,7 +393,7 @@ fn spawn_mock_server(socket: PathBuf, png_b64: String, frame: Value) -> thread::
 #[test]
 fn ui_screenshot_returns_text_and_native_png_image_block() {
     let dir = TempDir::new("gp-mcp-shot");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let png_bytes = tiny_png_bytes();
     let png_b64 = STANDARD.encode(&png_bytes);
@@ -454,7 +454,7 @@ fn ui_snapshot_compact_preserves_all_state_and_shrinks_size() {
     );
 
     let dir = TempDir::new("gp-mcp-compact");
-    let socket = dir.path().join("pilot.sock");
+    let socket = dir.endpoint("pilot.sock");
     let out_dir = dir.path().join("out");
     let png_b64 = STANDARD.encode(tiny_png_bytes());
     let server = spawn_mock_server(socket.clone(), png_b64, realistic_25_node_frame());

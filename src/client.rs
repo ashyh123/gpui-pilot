@@ -681,8 +681,40 @@ impl Session {
         locator: &Locator,
         text: impl Into<String>,
     ) -> Result<Value, PilotError> {
+        let target = locator.to_value()?;
+        let should_focus = if let Some(before) = self.frame.as_ref() {
+            let exposed = expose(before, self.revision, &self.session_tag);
+            let nodes = exposed
+                .get("nodes")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Ok(found) = find(nodes, &target) {
+                if found.len() == 1 {
+                    let matched = &found[0];
+                    let role = matched.get("role").and_then(Value::as_str).unwrap_or("");
+                    let is_typeable =
+                        crate::protocol::is_typeable_role(role) && role != "PasswordInput";
+                    let is_disabled =
+                        matched.get("disabled").and_then(Value::as_bool) == Some(true);
+                    let is_focused = matched.get("focused").and_then(Value::as_bool) == Some(true);
+                    let is_hit = matched.get("hit").and_then(Value::as_bool) == Some(true);
+                    is_typeable && !is_disabled && !is_focused && is_hit
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if should_focus {
+            self.click_locator(locator)?;
+            self.snapshot()?;
+        }
         let mut args = Map::new();
-        args.insert("target".to_owned(), locator.to_value()?);
+        args.insert("target".to_owned(), target);
         args.insert("text".to_owned(), Value::String(text.into()));
         self.action("type", args)
     }

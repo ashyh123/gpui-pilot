@@ -60,7 +60,7 @@ fn spawn_session(
     nodes: Vec<Value>,
 ) -> (TempDir, UnixRpcServer, Arc<Mutex<Vec<Value>>>, Session) {
     let dir = TempDir::new(prefix);
-    let socket = dir.path().join("host.sock");
+    let socket = dir.endpoint("host.sock");
     let out_dir = dir.path().join("out");
     let (server, dispatched) = spawn_static_host(socket.clone(), nodes);
     let client = SocketClient::connect(&socket, "pilot").expect("connect");

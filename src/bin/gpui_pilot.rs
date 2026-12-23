@@ -5,11 +5,11 @@ use gpui_pilot::discovery::{self, InstanceRecord};
 use gpui_pilot::locator::{Locator, WaitState};
 use gpui_pilot::mcp;
 use gpui_pilot::protocol::{code, PilotError};
+use gpui_pilot::transport::{diagnose_endpoint, EndpointDiagnosis};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::io::{self, BufRead, Write};
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
@@ -701,29 +701,24 @@ fn emit_error(json_mode: bool, msg: &str) {
 }
 
 fn connect_diagnostic(socket: &Path, err: &PilotError) -> String {
-    match std::fs::symlink_metadata(socket) {
-        Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => format!(
+    match diagnose_endpoint(socket) {
+        EndpointDiagnosis::Missing => format!(
             "cannot reach {}: {err}\n\
              hint: socket file does not exist. Check that the target GPUI app is running \
-             (debug build with `--features pilot`), GPUI_PILOT_SOCKET matches the app's socket path, \
+             (debug build with `--features pilot` or `gpui-pilot` with `features = [\"gpui\"]`), GPUI_PILOT_SOCKET matches the app's socket path, \
              and PilotServerHandle was not dropped (note: release builds keep the socket closed).",
             socket.display()
         ),
-        Err(_) => format!(
-            "cannot reach {}: {err}\n\
-             hint: verify the socket path, permissions, and that the target GPUI app is running \
-             with `--features pilot`.",
-            socket.display()
-        ),
-        Ok(meta) if !meta.file_type().is_socket() => format!(
+        EndpointDiagnosis::NotEndpoint => format!(
             "cannot reach {}: {err}\n\
              hint: path exists as a non-socket file, directory, or symlink. Point `--socket` or \
              GPUI_PILOT_SOCKET at the app's Unix socket path instead.",
             socket.display()
         ),
-        Ok(_) => {
+        EndpointDiagnosis::Other => {
             let err_str = err.to_string();
             if err_str.contains("Permission denied")
+                || err_str.contains("Access is denied")
                 || err_str.contains("EACCES")
                 || err_str.contains("EPERM")
             {
@@ -848,7 +843,7 @@ fn run_shell(mut session: Session, batch: bool) -> ExitCode {
 fn format_instances_table(instances: &[InstanceRecord]) -> String {
     if instances.is_empty() {
         return "No running gpui-pilot instances found.\n\
-                hint: start the target GPUI app in a debug build with `--features pilot` and set \
+                hint: start the target GPUI app in a debug build with `--features pilot` or `gpui-pilot` with `features = [\"gpui\"]` and set \
                 GPUI_PILOT=1 (or GPUI_PILOT_SOCKET=auto / /path/to/app.sock)."
             .to_owned();
     }
@@ -954,11 +949,14 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
                 out["diagnostics_checked"] = json!(false);
             }
             DoctorDiagnostics::Checked {
+                node_count,
+                root_only,
                 unstable,
                 duplicates,
             } => {
                 out["diagnostics_checked"] = json!(true);
-                let warnings = build_doctor_warnings(unstable, duplicates);
+                out["node_count"] = json!(node_count);
+                let warnings = build_doctor_warnings(*node_count, *root_only, unstable, duplicates);
                 if !warnings.is_empty() {
                     out["warnings"] = json!(warnings);
                 }
@@ -981,6 +979,8 @@ fn run_doctor(cfg: &Config, socket: &Path) -> ExitCode {
 enum DoctorDiagnostics {
     SkippedNoWindows,
     Checked {
+        node_count: usize,
+        root_only: bool,
         unstable: Vec<UnstableControl>,
         duplicates: Vec<(String, usize)>,
     },
@@ -1006,17 +1006,34 @@ fn collect_doctor_id_diagnostics(
     let Some(nodes) = obs.get("nodes").and_then(Value::as_array) else {
         return DoctorDiagnostics::ObserveFailed("observe response missing nodes array".to_owned());
     };
+    let root_only =
+        nodes.len() == 1 && nodes[0].get("role").and_then(Value::as_str) == Some("Window");
     DoctorDiagnostics::Checked {
+        node_count: nodes.len(),
+        root_only,
         unstable: find_unstable_id_controls(nodes),
         duplicates: find_duplicate_interactive_ids(nodes),
     }
 }
 
 fn build_doctor_warnings(
+    node_count: usize,
+    root_only: bool,
     unstable: &[UnstableControl],
     duplicates: &[(String, usize)],
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    if node_count == 0 {
+        warnings.push(
+            "observe returned 0 nodes (empty UI tree); window may have zero viewport size, be unrendered, or lack accessibility nodes"
+                .to_owned(),
+        );
+    } else if root_only {
+        warnings.push(
+            "observe returned only the root Window node (0 child controls); controls may lack AccessKit roles/labels (.role(...).aria_label(...))"
+                .to_owned(),
+        );
+    }
     if !unstable.is_empty() {
         let preview = format_unstable_preview(unstable, 3);
         warnings.push(format!(
@@ -1066,9 +1083,22 @@ fn print_doctor_text(
             println!("info: control diagnostics skipped (no open windows)");
         }
         DoctorDiagnostics::Checked {
+            node_count,
+            root_only,
             unstable,
             duplicates,
         } => {
+            if *node_count == 0 {
+                println!("warning: observe returned 0 nodes (empty UI tree)");
+                println!(
+                    "hint: check that the window has non-zero viewport size and has rendered accessibility nodes"
+                );
+            } else if *root_only {
+                println!("warning: observe returned only the root Window node (0 child controls)");
+                println!(
+                    "hint: add .id(\"...\").role(Role::Button).aria_label(\"...\") to interactive controls"
+                );
+            }
             if !unstable.is_empty() {
                 let preview = format_unstable_preview(unstable, 3);
                 println!(
@@ -1594,6 +1624,7 @@ fn print_subcommand_result(cfg: &Config, val: &Value) {
         Subcommand::Windows => println!("{}", format_windows_table(val)),
         Subcommand::Snapshot => {
             println!("{}", format_snapshot_tree(val));
+            let _ = io::stdout().flush();
             if val.get("focus_state").and_then(Value::as_str) == Some("non_a11y_handle") {
                 eprintln!(
                     "hint: window focus rests on a GPUI FocusHandle without an accessibility role (not lost focus)"

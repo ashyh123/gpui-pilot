@@ -3,12 +3,15 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 
 #[allow(dead_code)]
-pub struct TempDir(PathBuf);
+pub struct TempDir {
+    path: PathBuf,
+    tag: String,
+}
 
 #[allow(dead_code)]
 impl TempDir {
@@ -18,24 +21,66 @@ impl TempDir {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from("/tmp").join(format!(
-            "{prefix}-{}-{:x}-{id}",
-            std::process::id(),
-            nanos & 0xffff_ffff
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
+        let tag = format!("{}-{:x}-{id}", std::process::id(), nanos & 0xffff_ffff);
+        #[cfg(unix)]
+        let base = PathBuf::from("/tmp");
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let path = base.join(format!("{prefix}-{tag}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path, tag }
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    #[cfg(unix)]
+    pub fn endpoint(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    #[cfg(windows)]
+    pub fn endpoint(&self, name: &str) -> PathBuf {
+        let sanitized: String = name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        PathBuf::from(format!(r"\\.\pipe\gpui-pilot-t-{}-{}", self.tag, sanitized))
     }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[allow(dead_code)]
+pub fn accept_stream(
+    listener: &gpui_pilot::transport::TransportListener,
+) -> gpui_pilot::transport::TransportStream {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match listener.accept() {
+            Ok(stream) => {
+                // On macOS/BSD, accepted streams inherit O_NONBLOCK from a nonblocking listener.
+                let _ = stream.set_nonblocking(false);
+                return stream;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "timed out waiting for accept");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(err) => panic!("unexpected accept error: {err}"),
+        }
     }
 }
 
