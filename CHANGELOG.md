@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-24
+
+Patch release adding first-class `gpui-fast 0.1.23` support, `prepare-gpui.py --check` fixes, CI/SonarCloud hardening, and live verification on `longbridge/nsh`.
+
+### Added
+- **`gpui-fast 0.1.23` support (PR #33)**: added `patches/gpui-fast-0.1.23.patch` (392 lines, LF-only, 8 files, ORing `window.a11y.inspecting` into all 5 `gpui-fast` `is_inspector_picking` gates), mutually exclusive `features = ["gpui-fast"]` in `gpui-pilot` and `gpui-pilot-shell` (reusing `gpui_pilot::__gpui` with zero duplication), and `scripts/prepare-gpui.py --target gpui-fast` with pinned SHA-256 verification.
+
+### Fixed
+- **`scripts/prepare-gpui.py --check` diagnostics**: detects `gpui-kit` enabling `gpui-fast` under default `--target gpui` instead of falsely reporting compatibility, and points `gpui.workspace = true` diagnostics at the workspace root `Cargo.toml`.
+- **SonarCloud & CI hygiene**: `_resolve_target` and `__main__` return constant target specs/literals (0 vulnerabilities, 0 hotspots, 0.0% duplicated lines on PR #33); restored patched `gpui 0.3.0` entries (without registry `source`/`checksum`) in `examples/demo-app/Cargo.lock` and `examples/component-check/Cargo.lock` so `host-build`'s `--locked --config "$config"` passes.
+
+### Field Trials
+- Verified live end-to-end on **`longbridge/nsh/examples/embed-gpui`** (★5,485, `8a9abe3`): one-line `gpui_pilot_shell::attach_from_env(...)` with `features = ["gpui-fast"]` ran in `GPUI_PILOT_BACKGROUND=1` with 0 timeouts, exposed 28→30 live nodes across GPUI Kit + dual embedded NSH TSX panes, and auto-exported 4 `shell.occluded_or_zero_bounds` Bug Bundles on narrow `480×600` resize.
+- Surveyed `gitbutlerapp/gitbutler` (★22,132, Zed git rev `28d0a3547` / `gpui 0.2.2`; `0002-local-a11y-frame-inspection.patch` applies cleanly) and `0xfe-project/eta` (★619, pure TS/TSX `nsh 0.10.0` app).
+
 ## [0.2.0] - 2026-12-23
 
 Minor release adding cross-platform transport (macOS/Linux/Windows), the layered `gpui-pilot-shell` bug-capture plugin with one-line auto-wiring, real-world P0 fixes, and two merged external app fixes.

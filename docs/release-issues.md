@@ -208,3 +208,15 @@
 2. **`type_into` 自动聚焦未聚焦输入框**（`src/client.rs`）：唯一匹配且非密码/未禁用/可命中的可输入控件先自动点击聚焦再输入（保留 `PasswordInput` 拦截）。
 3. **POSIX 下放行 `/tmp` 路径**（`scripts/prepare-gpui.py`）：解决 macOS `tempfile.gettempdir()` 为 `/var/folders/.../T` 时 `--check` / `--cache` 拒绝 `/private/tmp` 的问题。
 4. **`doctor` 仅根节点告警、`snapshot` stdout 刷新与提示修正**（`src/bin/gpui_pilot.rs`）：`node_count == 1` 且仅 `Window` 根节点时显式告警；`snapshot` 后立即 flush stdout 避免与 stderr `hint:` 交错；连接提示补充 `` `gpui-pilot` with `features = ["gpui"]` ``。
+
+---
+
+## 高星 `nsh` / GPUI 生态实测（2026-12-23，PR #33 / `v0.2.1`）
+
+在 `v0.2.0` 发布后，针对高星 `nsh` 与 GPUI 桌面应用进行兼容性与实机端到端验证：
+
+| 应用 | Commit / 技术栈 | 发现与验证结果 |
+| --- | --- | --- |
+| `longbridge/nsh`（★5,485） | `8a9abe3` · `examples/embed-gpui` · `gpui-kit 1.0.0` (`features = ["gpui-fast"]`, `gpui-fast 0.1.23`) | 据此新增 `gpui-fast 0.1.23` 支持（[PR #33](https://github.com/ashyh123/gpui-pilot/pull/33)）。一行 `gpui_pilot_shell::attach_from_env(...)` 接入成功，在 `GPUI_PILOT_BACKGROUND=1` 下 0 超时，暴露 **28→30** 个实时节点（GPUI Kit 宿主 + 双嵌入 NSH TSX 面板）；缩窄至 `480×600` 时复现 `Buy`/`Sell` 重叠与 `AAPL` 挤压，并自动导出 **4 个 `shell.occluded_or_zero_bounds` Bug Bundle**。 |
+| `gitbutlerapp/gitbutler`（★22,132） | `fdb1728` · Zed git rev `28d0a3547`（`gpui 0.2.2`） | `0002-local-a11y-frame-inspection.patch` 可**无冲突直接应用**；`0.3.0` 主补丁有 3 处小 hunk 漂移。 |
+| `0xfe-project/eta`（★619） | `f51c428` · 纯 TS/TSX `nsh 0.10.0`（无 `Cargo.toml`） | 验证纯 TSX `nsh` 应用需经由 `longbridge/nsh` 宿主（`nsh-gpui-host`）接入，无需改写应用本身。 |

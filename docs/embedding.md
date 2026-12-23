@@ -13,6 +13,12 @@ PILOT_CONFIG=$(python3 ../gpui-pilot/scripts/prepare-gpui.py)
 
 The helper prints the absolute path of a Cargo configuration file. It downloads only the GPUI crate, checks the pinned SHA-256 and applies the patch in a versioned cache. Use `--archive /path/to/gpui-0.3.0.crate` for a local archive or `--cache /path/to/cache` to keep the patched source outside `target/`. Cargo still resolves the app's other dependencies normally.
 
+For apps targeting `gpui-fast 0.1.23` (for example `gpui-kit` with `features = ["gpui-fast"]`, such as `longbridge/nsh/examples/embed-gpui`), pass `--target gpui-fast` to `prepare-gpui.py` and enable `features = ["gpui-fast"]` instead of `features = ["gpui"]` on `gpui-pilot` or `gpui-pilot-shell` (the two features are mutually exclusive):
+
+```sh
+PILOT_CONFIG=$(python3 ../gpui-pilot/scripts/prepare-gpui.py --target gpui-fast)
+```
+
 The previous Zed-based host is available at [9b7a767](https://github.com/ashyh123/gpui-pilot/tree/9b7a767). Use the instructions and patch files from the same revision. The new host uses the standalone GPUI API.
 
 ## 2. Opt in to a development build
@@ -49,7 +55,7 @@ Give interactive controls stable IDs and accessible names. A minimal button migh
 
 ### Optional: auto-wired bug capture (`gpui-pilot-shell`)
 
-For Native Shell apps that want passive, redacted Bug Bundles alongside the Pilot server, depend on `gpui-pilot-shell` with the `gpui` feature enabled instead of wiring `BugCollector` manually:
+For Native Shell apps that want passive, redacted Bug Bundles alongside the Pilot server, depend on `gpui-pilot-shell` with the `gpui` feature (or `gpui-fast` for `gpui-fast 0.1.23` apps) enabled instead of wiring `BugCollector` manually:
 
 ```toml
 [features]
