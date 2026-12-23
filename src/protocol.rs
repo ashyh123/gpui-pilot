@@ -179,6 +179,29 @@ pub fn is_typeable_role(role: &str) -> bool {
     TYPEABLE_ROLES.contains(&role)
 }
 
+/// Convert AccessKit physical-pixel bounds into logical viewport-clamped `[x, y, w, h]`.
+pub fn scale_accesskit_bounds(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    scale_factor: f32,
+    view_w: f32,
+    view_h: f32,
+) -> Option<[f32; 4]> {
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return None;
+    }
+    let scale = f64::from(scale_factor.max(1.0));
+    let cx0 = ((x0 / scale) as f32).max(0.0);
+    let cy0 = ((y0 / scale) as f32).max(0.0);
+    let cx1 = ((x1 / scale) as f32).min(view_w.max(0.0));
+    let cy1 = ((y1 / scale) as f32).min(view_h.max(0.0));
+    let w = cx1 - cx0;
+    let h = cy1 - cy0;
+    (w > 0.0 && h > 0.0).then_some([cx0, cy0, w, h])
+}
+
 pub const WAIT_STATES: &[&str] = &["visible", "hidden", "focused", "enabled", "disabled", "hit"];
 
 pub const FILTERS: &[&str] = &[
@@ -1516,5 +1539,47 @@ mod tests {
             assert!(!degenerate.intersects(&rect));
             assert!(!rect.intersects(&degenerate));
         }
+    }
+
+    #[test]
+    fn scale_accesskit_bounds_scales_and_clamps_to_viewport() {
+        // Retina 2x physical pixels inside 800x600 logical viewport.
+        assert_eq!(
+            scale_accesskit_bounds(100.0, 200.0, 500.0, 400.0, 2.0, 800.0, 600.0),
+            Some([50.0, 100.0, 200.0, 100.0])
+        );
+        // Partially outside viewport is clamped/intersected.
+        assert_eq!(
+            scale_accesskit_bounds(-40.0, 20.0, 160.0, 1300.0, 2.0, 800.0, 600.0),
+            Some([0.0, 10.0, 80.0, 590.0])
+        );
+        // scale_factor <= 0 or NaN clamps to 1.0 instead of dividing by zero/negative.
+        for bad_scale in [0.0_f32, -2.0, f32::NAN] {
+            assert_eq!(
+                scale_accesskit_bounds(10.0, 20.0, 110.0, 70.0, bad_scale, 800.0, 600.0),
+                Some([10.0, 20.0, 100.0, 50.0])
+            );
+        }
+        // Outside viewport, inverted, empty, or non-finite rects return None.
+        assert_eq!(
+            scale_accesskit_bounds(1700.0, 0.0, 1800.0, 100.0, 2.0, 800.0, 600.0),
+            None
+        );
+        assert_eq!(
+            scale_accesskit_bounds(100.0, 20.0, 50.0, 80.0, 1.0, 800.0, 600.0),
+            None
+        );
+        assert_eq!(
+            scale_accesskit_bounds(10.0, 20.0, 10.0, 80.0, 1.0, 800.0, 600.0),
+            None
+        );
+        assert_eq!(
+            scale_accesskit_bounds(f64::NAN, 0.0, 100.0, 100.0, 2.0, 800.0, 600.0),
+            None
+        );
+        assert_eq!(
+            scale_accesskit_bounds(0.0, 0.0, f64::INFINITY, 100.0, 2.0, 800.0, 600.0),
+            None
+        );
     }
 }

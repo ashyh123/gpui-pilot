@@ -82,8 +82,20 @@ pub fn control(
     let painted = window.ui_review_control(id);
     let bounds = if root {
         view
+    } else if let Some(c) = painted {
+        c.bounds.intersect(&view)
     } else {
-        painted?.bounds.intersect(&view)
+        let r = n.bounds()?;
+        let [x, y, w, h] = crate::protocol::scale_accesskit_bounds(
+            r.x0,
+            r.y0,
+            r.x1,
+            r.y1,
+            window.scale_factor(),
+            f32::from(view.size.width),
+            f32::from(view.size.height),
+        )?;
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     };
     let w = f32::from(bounds.size.width);
     let h = f32::from(bounds.size.height);
@@ -92,14 +104,27 @@ pub fn control(
     }
     let x = f32::from(bounds.origin.x);
     let y = f32::from(bounds.origin.y);
-    let position = painted.and_then(|_| sample_hit_point(window, id, x, y, w, h));
+    let position = if painted.is_some() {
+        sample_hit_point(window, id, x, y, w, h)
+    } else if !root {
+        Some(point(px(x + w * 0.5), px(y + h * 0.5)))
+    } else {
+        None
+    };
     let handles_pointer = painted.is_some_and(|c| {
         c.handles_pointer || position.is_some_and(|p| window.ui_review_handles_pointer(id, p))
     });
     let clickable = (n.supports_action(Action::Click) || handles_pointer) && !n.is_disabled();
+    let control_id = if let Some(c) = painted {
+        c.id.as_str()
+    } else if root {
+        "window"
+    } else {
+        n.author_id().unwrap_or_default()
+    };
     let mut value = json!({
         "key": id.0.to_string(),
-        "id": painted.map_or("window", |c| c.id.as_str()),
+        "id": control_id,
         "name": n.label().unwrap_or_default(),
         "role": format!("{:?}", n.role()),
         "bounds": [x, y, w, h],
