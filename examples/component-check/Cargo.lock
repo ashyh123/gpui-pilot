@@ -1875,6 +1875,8 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2066,15 +2068,18 @@ dependencies = [
 
 [[package]]
 name = "gpui-pilot"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "gpui",
+ "gpui_platform_linux",
  "gpui_platform_macos",
+ "gpui_platform_windows",
  "image",
  "libc",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2366,6 +2371,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",

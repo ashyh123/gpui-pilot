@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-23
+
+Minor release adding cross-platform transport (macOS/Linux/Windows), the layered `gpui-pilot-shell` bug-capture plugin with one-line auto-wiring, real-world P0 fixes, and two merged external app fixes.
+
+### Added
+- **Cross-platform transport & discovery (Phase 4.1)**: abstracted `src/transport/` with Unix domain sockets + peercred on macOS/Linux and Windows Named Pipes + same-user `OICI` DACL (`TokenUser`/`TokenOwner`) on Windows; joined connection threads on `stop()` so pipes rebind cleanly.
+- **Platform backend decoupling & capability negotiation (Phase 4.2)**: target-OS `gpui_platform_{macos,linux,windows}` dependencies, `supports_capture()`, and `capabilities` in the `hello` handshake.
+- **Multi-subscriber timeline & extensible wire protocol (Phase 4.3)**: concurrent timeline fan-out and forward-compatible optional `ext`, `window_role`, and `shell_regions` fields preserving strict security rejections.
+- **Cross-platform verification runner (Phase 4.4)**: `scripts/verify-cross-platform.py` with self-contained artifacts (`summary.json`, `report.md`, `timeline.html`, PNGs); verified **18/18** on macOS and **18/18** on Devin Windows Server 2022 (`20c6d6a`, LF-clean checkout); added `.gitattributes` (`*.patch text eol=lf`, `*.sh text eol=lf`).
+- **Native Shell plugin `gpui-pilot-shell` (Phase 5 + PR #32)**: workspace crate `crates/gpui-pilot-shell` with `WindowRole` / `ShellRegion` host extensions, redaction, `BugCollector` + `install_panic_hook`, 4 deterministic detectors, redacted Bug Bundle export (`summary.json`, `timeline.html`, `repro-draft.jsonl`, `final.png`), `skills/gpui-pilot-shell/SKILL.md`, zero-overhead `RpcObserver` hook, `ShellBugMonitor`, and one-line `attach_from_env(...)` (`features = ["gpui"]`).
+
+### Fixed
+- **Windows `--background` hidden-window geometry**: `patches/gpui-0.3.0.patch` initializes non-positive hidden `content_size` on Windows via `platform_window.resize(requested)`, keeping `IsWindowVisible == false` while fixing empty UI tree (`nodes: []`) and `1x1` D3D11 screenshots (initial `620x580` screenshot matches foreground byte-for-byte).
+- **Event-driven server wakeup (`WakeQueue`)**: replaced `10ms` background timer polling in `PilotServerBuilder::start` with `WakeQueue`, eliminating macOS App Nap 3–8s reply timeouts in plain-GPUI `--background` apps (`carlosxfelipe/files` dropped to `0.165s–0.265s`, 0 timeouts).
+- **`type_into` autofocus**: automatically clicks unfocused non-password, enabled, hit-testable text inputs before typing, while keeping `PasswordInput` blocked without clicking.
+- **`doctor` diagnostics & CLI hygiene**: warns explicitly on both empty (`0` nodes) and root-only (`1` `Window` node) UI trees, flushes stdout after `snapshot` before stderr hints, and clarifies `` `gpui-pilot` with `features = ["gpui"]` `` in connection hints.
+- **POSIX `/tmp` handling**: `scripts/prepare-gpui.py` accepts POSIX `/tmp` (`/private/tmp` on macOS) while retaining symlink/`..`/allowlist protections; `scripts/verify-cross-platform.py` uses private `0700` `mkdtemp` socket dirs and validates `--out` against argument injection and path traversal (0 SonarCloud vulnerabilities).
+
+### Field Trials & Upstream
+- Verified against `Y-ASLant/ElegantClipboard`, `udvlp/UmlCraft`, and `carlosxfelipe/files` (all compiled cleanly on first try; full notes in [`docs/release-issues.md`](docs/release-issues.md)).
+- External PRs verified with Pilot: [Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215) (**Merged**), [udvlp/UmlCraft#128](https://github.com/udvlp/UmlCraft/pull/128) (open), [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96) (**Merged**).
+
 ## [0.1.2] - 2026-12-20
 
 Patch release improving plain GPUI (non-Kit) UX and diagnostics based on the `berkayakin/kuana-editor` field trial, plus Upstream GPUI PR Kit #2.
