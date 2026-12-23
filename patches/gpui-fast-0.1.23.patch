@@ -15,13 +15,13 @@ index 8a71550..39a7fb6 100644
                  power_mode,
                  accessibility_force_disabled: false,
 +                background_ui_review: false,
- 
+
                  #[cfg(any(test, feature = "test-support", debug_assertions))]
                  name: None,
 @@ -1834,9 +1836,17 @@ impl App {
          })
      }
- 
+
 +    /// Keep all review windows offscreen, including transient popups. GPUI
 +    /// focus and event dispatch still run inside those windows.
 +    pub fn begin_background_ui_review(&mut self) {
@@ -35,8 +35,21 @@ index 8a71550..39a7fb6 100644
 +            self.platform.activate(ignoring_other_apps);
 +        }
      }
- 
+
      /// Hide the application at the platform level.
+diff --git a/src/element.rs b/src/element.rs
+index 8aa8f07..e423d8c 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -454,7 +454,7 @@ impl<E: Element> Drawable<E> {
+
+                 let bounds = window.layout_bounds(layout_id);
+                 let mut pushed_a11y_node = false;
+-                if window.a11y.is_active() {
++                if window.a11y.should_build() {
+                     if let Some(global_id) = global_id.as_ref() {
+                         if let Some(role) = self.element.a11y_role() {
+                             let node_id = global_id.accesskit_node_id();
 diff --git a/src/elements/div.rs b/src/elements/div.rs
 index 9afea64..46eae66 100644
 --- a/src/elements/div.rs
@@ -47,11 +60,11 @@ index 9afea64..46eae66 100644
              || window.is_inspector_picking(cx)
 +            || window.a11y.inspecting
      }
- 
+
      fn clamp_scroll_position(
 @@ -2705,6 +2706,29 @@ impl Interactivity {
                  }
- 
+
                  window.with_element_opacity(style.opacity, |window| {
 +                    if window.a11y.inspecting && window.element_opacity() > 0.0 {
 +                        let handles_pointer = !self.click_listeners.is_empty()
@@ -79,6 +92,77 @@ index 9afea64..46eae66 100644
                      style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
                          window.with_text_style(style.text_style().cloned(), |window| {
                              window.with_content_mask(
+diff --git a/src/fast/a11y.rs b/src/fast/a11y.rs
+index 4b21a0b..51ab5f4 100644
+--- a/src/fast/a11y.rs
++++ b/src/fast/a11y.rs
+@@ -302,7 +302,7 @@ pub(crate) fn actions_index(window: &Window) -> usize {
+ /// and action listeners whose ranges cannot be copied into an inactive frame.
+ #[inline]
+ pub(crate) fn stale(a11y: &A11y) -> bool {
+-    if a11y.is_active() {
++    if a11y.should_build() {
+         !a11y.nodes.fast.previous_recorded
+     } else {
+         a11y.nodes.fast.previous_active
+@@ -324,7 +324,7 @@ struct Source<'a> {
+ #[inline]
+ pub(crate) fn reuse_prepaint(window: &mut Window, range: &Range<PrepaintStateIndex>) {
+     let ops = range.start.fast_a11y_index..range.end.fast_a11y_index;
+-    if ops.is_empty() || !window.a11y.is_active() {
++    if ops.is_empty() || !window.a11y.should_build() {
+         return;
+     }
+     reuse_ops(window, ops);
+@@ -462,7 +462,7 @@ fn replay(window: &mut Window, source: &Source, delta: Point<Pixels>) {
+ #[inline]
+ pub(crate) fn reuse_paint(window: &mut Window, range: &Range<PaintIndex>) {
+     let actions = range.start.fast.a11y_actions..range.end.fast.a11y_actions;
+-    if actions.is_empty() || !window.a11y.is_active() {
++    if actions.is_empty() || !window.a11y.should_build() {
+         return;
+     }
+     reuse_actions(window, actions);
+@@ -516,7 +516,7 @@ pub(crate) fn capture(
+     window: &Window,
+     range: &Range<PrepaintStateIndex>,
+ ) -> Option<Rc<A11yStretch>> {
+-    if !window.a11y.is_active() {
++    if !window.a11y.should_build() {
+         return None;
+     }
+     let builder = &window.a11y.nodes;
+@@ -574,7 +574,7 @@ pub(crate) fn carry(window: &mut Window, stretch: Option<&A11yStretch>, delta: P
+     let Some(stretch) = stretch else {
+         return;
+     };
+-    if !window.a11y.is_active() {
++    if !window.a11y.should_build() {
+         return;
+     }
+     let source = Source {
+@@ -593,7 +593,7 @@ pub(crate) fn carry(window: &mut Window, stretch: Option<&A11yStretch>, delta: P
+ /// that may not move them with the scroll.
+ #[inline]
+ pub(crate) fn layer_needs_repaint(window: &Window, stretch: Option<&A11yStretch>) -> bool {
+-    window.a11y.is_active() && stretch.is_none_or(|stretch| stretch.placed_synthetic)
++    window.a11y.should_build() && stretch.is_none_or(|stretch| stretch.placed_synthetic)
+ }
+
+ #[cfg(test)]
+diff --git a/src/fast/layers/lists.rs b/src/fast/layers/lists.rs
+index 9baf6c0..673ed24 100644
+--- a/src/fast/layers/lists.rs
++++ b/src/fast/layers/lists.rs
+@@ -82,7 +82,7 @@ pub(crate) const LIST_LAYERS: bool = true;
+ /// and accessibility is not, as a list's layer holds rows its viewport
+ /// does not show, which would be in the accessibility tree.
+ fn list_layers_active(window: &Window, cx: &App) -> bool {
+-    active(window, cx) && !window.a11y.is_active()
++    active(window, cx) && !window.a11y.should_build()
+ }
+
+ /// The rows of a list's layer, and what the frame being drawn does with
 diff --git a/src/fast/layers/mod.rs b/src/fast/layers/mod.rs
 index c5dc4fb..d97f977 100644
 --- a/src/fast/layers/mod.rs
@@ -89,7 +173,7 @@ index c5dc4fb..d97f977 100644
          && !window.is_inspector_picking(cx)
 +        && !window.a11y.inspecting
  }
- 
+
  /// Ends the frame being drawn: the scrolls before it are taken in, and the
 diff --git a/src/fast/retained.rs b/src/fast/retained.rs
 index 33ed251..9b1f434 100644
@@ -133,13 +217,13 @@ index 49cd4e9..1ef1b39 100644
              || self.next_frame.retained.by_id.contains_key(id)
              || crate::fast::layers::paint::inside_layer(self)
 diff --git a/src/window.rs b/src/window.rs
-index b958f87..b4949dc 100644
+index b958f87..cc94b2b 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -87,6 +87,22 @@ use crate::util::{
  };
  pub use prompts::*;
- 
+
 +/// Opt-in callback for the local review tool. Some is a platform input before
 +/// dispatch, None a completed draw. Programmatic dispatch bypasses on_input.
 +pub type UiReviewListener = fn(&Window, Option<&PlatformInput>, &mut App);
@@ -158,7 +242,7 @@ index b958f87..b4949dc 100644
 +
  /// Default window size used when no explicit size is provided.
  pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
- 
+
 @@ -1666,6 +1682,10 @@ pub struct Window {
      #[cfg(feature = "profiler")]
      debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
@@ -168,7 +252,7 @@ index b958f87..b4949dc 100644
 +    pub(crate) review_controls: FxHashMap<accesskit::NodeId, ReviewControl>,
 +    pub(crate) review_pointer_hitboxes: FxHashSet<HitboxId>,
  }
- 
+
  #[derive(Clone, Debug, Default)]
 @@ -2051,8 +2071,8 @@ impl Window {
                  app_owns_titlebar_drag,
@@ -226,7 +310,7 @@ index b958f87..b4949dc 100644
 @@ -4480,6 +4519,9 @@ impl Window {
              self.debug_frame_overlay.record_frame(draw_duration);
          }
- 
+
 +        if let Some(listener) = self.review_listener {
 +            listener(self, None, cx);
 +        }
@@ -234,27 +318,27 @@ index b958f87..b4949dc 100644
          // scope's teardown itself happens in `ElementArenaScope::drop`.
          arena_scope.exit(&cx.element_arena)
 @@ -4581,6 +4623,8 @@ impl Window {
- 
+
          self.a11y.sync_active_flag();
          if self.a11y.is_active() {
 +            self.review_controls.clear();
 +            self.review_pointer_hitboxes.clear();
              self.a11y.begin_frame();
          }
- 
+
 @@ -4691,7 +4735,9 @@ impl Window {
          self.a11y.sync_active_flag();
          let a11y_active_end_of_frame = self.a11y.is_active();
- 
+
 -        let should_send_a11y_update = a11y_active_start_of_frame && a11y_active_end_of_frame;
 +        let should_send_a11y_update = a11y_active_start_of_frame
 +            && a11y_active_end_of_frame
 +            && self.a11y.platform_active();
- 
+
          if a11y_active_start_of_frame {
              // Harvest frame metadata for the debug dump while the live window
 @@ -7891,7 +7937,9 @@ impl Window {
- 
+
      /// Focus the current window and bring it to the foreground at the platform level.
      pub fn activate_window(&self) {
 -        self.platform_window.activate();
@@ -262,12 +346,16 @@ index b958f87..b4949dc 100644
 +            self.platform_window.activate();
 +        }
      }
- 
+
      /// Requests that the operating system draw attention to this window.
-@@ -8275,6 +8323,77 @@ impl Window {
-         self.a11y.is_active()
-     }
- 
+@@ -8272,7 +8320,78 @@ impl Window {
+     ///
+     /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
+     pub fn is_a11y_active(&self) -> bool {
+-        self.a11y.is_active()
++        self.a11y.should_build()
++    }
++
 +    /// Maintain a live local tree only while this window has a subscriber.
 +    pub fn set_ui_review_listener(&mut self, listener: Option<UiReviewListener>) {
 +        self.review_listener = listener;
@@ -337,13 +425,11 @@ index b958f87..b4949dc 100644
 +        handler.dispatch_input(text, self, cx);
 +        self.platform_window.set_input_handler(handler);
 +        true
-+    }
-+
+     }
+
      /// Debug representation of the last frame's accessibility information.
-     pub fn debug_a11y_tree_json(&self) -> Option<String> {
-         crate::fast::a11y::debug_tree_json(self)
 diff --git a/src/window/a11y.rs b/src/window/a11y.rs
-index 1fd0fc1..277535f 100644
+index 1fd0fc1..d73e43f 100644
 --- a/src/window/a11y.rs
 +++ b/src/window/a11y.rs
 @@ -148,6 +148,7 @@ pub(crate) struct A11y {
@@ -373,15 +459,26 @@ index 1fd0fc1..277535f 100644
 +    pub(crate) fn platform_active(&self) -> bool {
 +        self.is_enabled() && self.active_flag.load(Ordering::SeqCst)
      }
- 
+
      pub(crate) fn is_enabled(&self) -> bool {
+@@ -224,6 +230,10 @@ impl A11y {
+         self.active_this_frame
+     }
+
++    pub(crate) fn should_build(&self) -> bool {
++        self.active_this_frame || self.inspecting
++    }
++
+     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
+         crate::fast::a11y::A11yLog::focusable(&mut self.nodes.fast, node_id, focus_id);
+         self.focus_ids.insert(node_id, focus_id);
 diff --git a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
 index 3c8b023..6cb35f7 100644
 --- a/src/window/a11y/debug.rs
 +++ b/src/window/a11y/debug.rs
 @@ -68,6 +68,10 @@ pub(crate) struct A11yDebug {
  }
- 
+
  impl A11yDebug {
 +    pub(crate) fn review_frame(&self) -> Option<(&TreeUpdate, Option<NodeId>, u64)> {
 +        Some((self.last_tree_update.as_ref()?, self.last_gpui_focus, self.frame_number))

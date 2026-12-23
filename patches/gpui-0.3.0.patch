@@ -37,6 +37,19 @@ index f1a55cb..2708cb1 100644
      }
 
      /// Hide the application at the platform level.
+diff --git a/src/element.rs b/src/element.rs
+index e81be0c..5b23b46 100644
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -440,7 +440,7 @@ impl<E: Element> Drawable<E> {
+
+                 let bounds = window.layout_bounds(layout_id);
+                 let mut pushed_a11y_node = false;
+-                if window.a11y.is_active() {
++                if window.a11y.should_build() {
+                     if let Some(global_id) = global_id.as_ref() {
+                         if let Some(role) = self.element.a11y_role() {
+                             let node_id = global_id.accesskit_node_id();
 diff --git a/src/elements/div.rs b/src/elements/div.rs
 index 7d67693..42adf7e 100644
 --- a/src/elements/div.rs
@@ -94,7 +107,7 @@ index 8173b28..8f6a005 100644
              window.with_element_state::<ViewElementState, _>(
                  global_id.unwrap(),
 diff --git a/src/window.rs b/src/window.rs
-index 1e993e6..13be2ad 100644
+index 1e993e6..40c9b9e 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -87,6 +87,22 @@ use crate::util::{
@@ -225,10 +238,14 @@ index 1e993e6..13be2ad 100644
      }
 
      /// Requests that the operating system draw attention to this window.
-@@ -8042,6 +8090,77 @@ impl Window {
-         self.a11y.is_active()
-     }
-
+@@ -8039,7 +8087,78 @@ impl Window {
+     ///
+     /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
+     pub fn is_a11y_active(&self) -> bool {
+-        self.a11y.is_active()
++        self.a11y.should_build()
++    }
++
 +    /// Maintain a live local tree only while this window has a subscriber.
 +    pub fn set_ui_review_listener(&mut self, listener: Option<UiReviewListener>) {
 +        self.review_listener = listener;
@@ -298,13 +315,11 @@ index 1e993e6..13be2ad 100644
 +        handler.dispatch_input(text, self, cx);
 +        self.platform_window.set_input_handler(handler);
 +        true
-+    }
-+
+     }
+
      /// Debug representation of the last frame's accessibility information.
-     pub fn debug_a11y_tree_json(&self) -> Option<String> {
-         self.a11y.debug_tree_json()
 diff --git a/src/window/a11y.rs b/src/window/a11y.rs
-index 882e661..b47c0fe 100644
+index 882e661..f1b94c4 100644
 --- a/src/window/a11y.rs
 +++ b/src/window/a11y.rs
 @@ -147,6 +147,7 @@ pub(crate) struct A11y {
@@ -345,6 +360,17 @@ index 882e661..b47c0fe 100644
      }
 
      pub(crate) fn is_enabled(&self) -> bool {
+@@ -223,6 +229,10 @@ impl A11y {
+         self.active_this_frame
+     }
+
++    pub(crate) fn should_build(&self) -> bool {
++        self.active_this_frame || self.inspecting
++    }
++
+     pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
+         self.focus_ids.insert(node_id, focus_id);
+     }
 diff --git a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
 index e184c3f..5ecb210 100644
 --- a/src/window/a11y/debug.rs
