@@ -86,14 +86,13 @@ _CARGO_TREE_GPUI_RE = TARGETS[DEFAULT_TARGET].tree_re
 
 
 def _resolve_target(target: str | TargetSpec = DEFAULT_TARGET) -> TargetSpec:
-    if isinstance(target, TargetSpec):
-        return target
-    if target == "gpui":
+    name = target.name if isinstance(target, TargetSpec) else target
+    if name == "gpui":
         return _GPUI_SPEC
-    if target == "gpui-fast":
+    if name == "gpui-fast":
         return _GPUI_FAST_SPEC
     choices = ", ".join(TARGETS)
-    raise SystemExit(f"Invalid --target {target!r}: expected one of {choices}")
+    raise SystemExit(f"Invalid --target {name!r}: expected one of {choices}")
 
 
 def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
@@ -840,6 +839,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-cargo-tree", action="store_true",
                         help="skip running cargo tree during --check")
     args = parser.parse_args()
+    target = "gpui-fast" if args.target == "gpui-fast" else "gpui"
     if args.check is not None:
         raise SystemExit(
             check_app(
@@ -847,7 +847,7 @@ if __name__ == "__main__":
                 config=args.config,
                 features=args.features,
                 run_cargo_tree=False if args.no_cargo_tree else None,
-                target=args.target,
+                target=target,
             )
         )
-    print(prepare(args.archive, args.cache, target=args.target))
+    print(prepare(args.archive, args.cache, target=target))
