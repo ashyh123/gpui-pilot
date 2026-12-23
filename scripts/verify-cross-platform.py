@@ -9,8 +9,10 @@ import os
 from pathlib import Path
 import platform
 import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 import json
@@ -46,14 +48,62 @@ def normalize_os_name(platform_name: str | None = None) -> str:
     return plat
 
 
-def make_endpoint(platform_name: str, pid: int, token: str) -> str:
+def _validate_out_dir(raw: str | os.PathLike[str], repo_root: Path = ROOT) -> Path:
+    """Reject null bytes, traversal, symlinks, leading '-', and paths outside allowed roots."""
+    raw_str = os.fspath(raw)
+    if not raw_str:
+        raise ValueError("Invalid --out path: must be non-empty")
+    if "\x00" in raw_str:
+        raise ValueError("Invalid --out path: null byte not allowed")
+    if raw_str.startswith("-"):
+        raise ValueError(f"Invalid --out path: leading '-' not allowed ({raw_str})")
+    raw_path = Path(raw_str)
+    if ".." in raw_path.parts:
+        raise ValueError(f"Invalid --out path: '..' traversal component not allowed in {raw_str}")
+    if raw_path.is_symlink():
+        raise ValueError(f"Invalid --out path: symlinks are not allowed ({raw_str})")
+    real_str = os.path.realpath(raw_path)
+    if Path(real_str).is_symlink():
+        raise ValueError(f"Invalid --out path: symlinks are not allowed ({real_str})")
+    norm_real = os.path.normcase(real_str)
+    allowed_bases = [
+        os.path.normcase(os.path.realpath(repo_root)),
+        os.path.normcase(os.path.realpath(os.getcwd())),
+        os.path.normcase(os.path.realpath(tempfile.gettempdir())),
+        os.path.normcase(os.path.realpath(Path.home())),
+    ]
+    if os.name == "posix":
+        posix_tmp = os.path.join(os.sep, "tmp")
+        if os.path.isdir(posix_tmp):
+            allowed_bases.append(os.path.normcase(os.path.realpath(posix_tmp)))
+    if not any(
+        norm_real == base or norm_real.startswith(base if base.endswith(os.sep) else base + os.sep)
+        for base in allowed_bases
+    ):
+        raise ValueError(f"Invalid --out path: outside allowed directories ({real_str})")
+    if real_str.startswith("-"):
+        raise ValueError(f"Invalid --out path: resolved path must not start with '-' ({real_str})")
+    return Path(real_str)
+
+
+def make_endpoint(
+    platform_name: str,
+    pid: int,
+    token: str,
+    socket_dir: str | os.PathLike[str] | None = None,
+) -> str:
     """Return a platform-native IPC endpoint for verification runs."""
     clean_token = token.strip()
     if not clean_token:
         raise ValueError("endpoint token must be non-empty")
+    if "\x00" in clean_token or "/" in clean_token or "\\" in clean_token or ".." in clean_token:
+        raise ValueError(f"invalid endpoint token: {token!r}")
     if platform_name == "win32":
         return rf"\\.\pipe\gpui-pilot-verify-{pid}-{clean_token}"
-    endpoint = f"/tmp/gpui-pilot-verify-{pid}-{clean_token}.sock"
+    base_dir = Path(socket_dir) if socket_dir is not None else Path(tempfile.gettempdir())
+    endpoint = str(base_dir / f"gp-{clean_token}.sock")
+    if endpoint.startswith("-"):
+        raise ValueError(f"Unix socket path must not start with '-': {endpoint}")
     byte_len = len(endpoint.encode("utf-8"))
     if byte_len >= MAX_UNIX_SOCKET_BYTES:
         raise ValueError(
@@ -212,6 +262,11 @@ def _remove_unix_socket(endpoint: str, platform_name: str) -> None:
 
 
 def _pilot_cmd(pilot_bin: Path, endpoint: str, out_dir: Path, *args: str) -> list[str]:
+    if endpoint.startswith("-"):
+        raise ValueError(f"endpoint must not start with '-': {endpoint}")
+    out_str = str(out_dir)
+    if out_str.startswith("-"):
+        raise ValueError(f"--out must not start with '-': {out_str}")
     return [
         str(pilot_bin),
         "--socket",
@@ -219,7 +274,7 @@ def _pilot_cmd(pilot_bin: Path, endpoint: str, out_dir: Path, *args: str) -> lis
         "--method",
         "pilot",
         "--out",
-        str(out_dir),
+        out_str,
         *args,
     ]
 
@@ -353,6 +408,7 @@ def run_demo_mode(
 ) -> tuple[bool, bool]:
     """Run demo-app verification flow. Returns (passed, capture_skipped)."""
     plat = sys.platform if platform_name is None else platform_name
+    out_dir = _validate_out_dir(out_dir, repo_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     capture_skipped = False
     demo_ok = True
@@ -430,8 +486,16 @@ def run_demo_mode(
             )
             return False, capture_skipped
 
+    sock_dir: str | None = None
+    if plat != "win32":
+        sock_dir = tempfile.mkdtemp(prefix="gpv-")
     token = secrets.token_hex(4)
-    endpoint = make_endpoint(plat, os.getpid(), token)
+    try:
+        endpoint = make_endpoint(plat, os.getpid(), token, socket_dir=sock_dir)
+    except Exception:
+        if sock_dir is not None:
+            shutil.rmtree(sock_dir, ignore_errors=True)
+        raise
     _remove_unix_socket(endpoint, plat)
 
     demo_log_path = out_dir / "demo.log"
@@ -564,6 +628,8 @@ def run_demo_mode(
         _terminate_process(follow_proc)
         _terminate_process(demo_proc)
         _remove_unix_socket(endpoint, plat)
+        if sock_dir is not None:
+            shutil.rmtree(sock_dir, ignore_errors=True)
 
         if follow_started:
             for artifact_name in ("timeline.jsonl", "timeline.html"):
@@ -616,8 +682,10 @@ def write_reports(
     capture_skipped: bool,
     steps: list[dict[str, Any]],
     artifacts: list[str] | None = None,
+    repo_root: Path = ROOT,
 ) -> tuple[Path, Path]:
     """Write summary.json and report.md into out_dir."""
+    out_dir = _validate_out_dir(out_dir, repo_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     if artifacts is None:
         discovered = {p.name for p in out_dir.iterdir() if p.is_file()}
@@ -711,7 +779,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    out_dir = args.out if args.out is not None else _default_out_dir(ROOT)
+    raw_out = args.out if args.out is not None else _default_out_dir(ROOT)
+    try:
+        out_dir = _validate_out_dir(raw_out, ROOT)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     out_dir.mkdir(parents=True, exist_ok=True)
 
     environment = collect_environment(args.mode, ROOT)

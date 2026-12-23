@@ -481,8 +481,10 @@ fn redaction_strips_secrets_and_password_fields() {
 
 #[test]
 fn ring_buffer_enforces_capacity() {
-    let mut cfg = ShellHostConfig::default();
-    cfg.ring_capacity = 3;
+    let cfg = ShellHostConfig {
+        ring_capacity: 3,
+        ..Default::default()
+    };
     let mut collector = BugCollector::new(cfg);
 
     for seq in 1..=6 {

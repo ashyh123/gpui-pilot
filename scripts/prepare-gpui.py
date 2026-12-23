@@ -54,8 +54,10 @@ def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
         os.path.normcase(os.path.realpath(tempfile.gettempdir())),
         os.path.normcase(os.path.realpath(Path.home())),
     ]
-    if os.name == "posix" and os.path.isdir("/tmp"):
-        allowed_bases.append(os.path.normcase(os.path.realpath("/tmp")))
+    if os.name == "posix":
+        posix_tmp = os.path.join(os.sep, "tmp")
+        if os.path.isdir(posix_tmp):
+            allowed_bases.append(os.path.normcase(os.path.realpath(posix_tmp)))
     if not any(
         norm_real == base or norm_real.startswith(base if base.endswith(os.sep) else base + os.sep)
         for base in allowed_bases

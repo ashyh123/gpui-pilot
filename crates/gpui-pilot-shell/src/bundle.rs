@@ -185,7 +185,7 @@ fn render_timeline_html(
     );
 
     if let Some(hint) = repro_hint {
-        let _ = write!(html, "<p class=\"meta\">Hint: {}</p>\n", html_escape(hint));
+        let _ = writeln!(html, "<p class=\"meta\">Hint: {}</p>", html_escape(hint));
     }
 
     if !capture_skipped {
@@ -204,9 +204,9 @@ fn render_timeline_html(
             EventKind::Error => "error",
             EventKind::Panic => "panic",
         };
-        let _ = write!(
+        let _ = writeln!(
             html,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             ev.seq,
             ev.t_us,
             ev.window,

@@ -14,7 +14,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 
 ## 已有验证
 
-在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）、`markverse-app/markverse` 与纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`，2 次 clean-launch，无 `gpui-kit` / `gpui-component`）的试用并记录在[发布问题追踪](release-issues.md)，其中 `markverse-app/markverse` 的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)（达成采用验收标准（1））；外部独立复现与后续改动中的持续复用仍有待验证。
+在 [817c7b0](https://github.com/ashyh123/gpui-pilot/commit/817c7b07f1e98b303763c75c6046cebb4e29643a) 与 [5fd58ef](https://github.com/ashyh123/gpui-pilot/commit/5fd58ef) 上，原生 GPUI 0.3.0 和 GPUI Kit 1.0.0 两个示例在 macOS 上均通过了 [8 项检查](../examples/demo-app/smoke.sh)。CLI 已能独立构建，应用端仍需 [GPUI 补丁](../patches/gpui-0.3.0.patch)。本地已完成 `vicanso/zedis`（`7a22557`）、`markverse-app/markverse` 与纯 GPUI `0.3.0` 应用 `berkayakin/kuana-editor`（`220ad247`，2 次 clean-launch，无 `gpui-kit` / `gpui-component`）的试用并记录在[发布问题追踪](release-issues.md)，其中两项外部修复已合并——`markverse-app/markverse` 的设置页无障碍修复（[markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)）与 `Y-ASLant/ElegantClipboard` 的引导页裁切及 macOS 快捷键提示修复（[Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215)，`2026-12-22`，Windows/Ubuntu/macOS CI 全绿）——达成采用验收标准（1）；外部独立复现与后续改动中的持续复用仍有待验证。
 
 ## 第一阶段　先让极薄底座完全可信
 
@@ -45,7 +45,7 @@ Rust 库、CLI、MCP 服务和本地时间线查看器继续采用 [MIT](../LICE
 - [x] **4.1 跨端传输与实例发现**：抽象 `src/transport/`（macOS/Linux 使用 Unix Domain Socket + peercred 鉴权；Windows 使用 Named Pipe + 同用户 ACL），同步跨端化 [src/discovery.rs](../src/discovery.rs) 与 `LazySession`。*（已在 macOS `96/96` 与 Devin Windows Server 2022 `x86_64-pc-windows-msvc` `95/95` 双端实机全绿通过，0 告警。）*
 - [x] **4.2 平台后端解耦与能力协商**：移除 [src/lib.rs](../src/lib.rs) 与 [src/server.rs](../src/server.rs) 中硬编码的 `#[cfg(all(target_os = "macos", feature = "gpui"))]` 门控，在 [Cargo.toml](../Cargo.toml) 中按目标平台接入 `gpui_platform_{macos,linux,windows}`；握手协议增加能力声明（如 `capture: bool`），当某端离屏截图暂不可用时，仍可完整运行树观测与带护栏交互。
 - [x] **4.3 多订阅时间线与可扩展协议（RT-05）**：解除 [src/timeline.rs](../src/timeline.rs) 每窗单订阅限制，并放宽 [src/client/wire.rs](../src/client/wire.rs) 对未知字段的硬断连策略，使 `--follow`、MCP 客户端与内嵌 Bug 捕捉插件可同时订阅事件流。
-- [x] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。*（`scripts/verify-cross-platform.py --mode all` 已在 macOS `RUSTUP_TOOLCHAIN=1.100.0` 下 **18/18** 通过，并在 Devin Windows Server 2022（`20c6d6a`，LF 干净检出）下 **18/18** 通过：后台隐藏窗口恢复 9 个节点、`doctor` 零告警、`620x580` 初始截图与前台逐字节一致（SHA-256 `e513ce1b…`）。后续可补 `.gitattributes`（`*.patch text eol=lf`）以兼容 Windows `core.autocrlf=true` 检出；Linux 云端回归尚未执行。）*
+- [x] **4.4 Devin 云端多端验证**：提供统一的跨端无头/CLI 验证入口与自包含产物目录结构（`steps.json`、`report.md`、`timeline.html`、截图及失败摘要），在 Devin 云端环境跑通 `demo-app` 与 Native Shell 最小壳层样例的 macOS / Linux / Windows 三端回归。*（`scripts/verify-cross-platform.py --mode all` 已在 macOS `RUSTUP_TOOLCHAIN=1.100.0` 下 **18/18** 通过，并在 Devin Windows Server 2022（`20c6d6a`，LF 干净检出）下 **18/18** 通过：后台隐藏窗口恢复 9 个节点、`doctor` 零告警、`620x580` 初始截图与前台逐字节一致（SHA-256 `e513ce1b…`）。`.gitattributes`（`*.patch text eol=lf`）已落地以兼容 Windows `core.autocrlf=true` 检出；Linux 云端回归尚未执行。）*
 
 ## 第五阶段　Native Shell 适配与自动 Bug 捕捉插件
 

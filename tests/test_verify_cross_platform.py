@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "verify-cross-platform.py"
@@ -25,15 +27,32 @@ def _load_module():
 class MakeEndpointTests(unittest.TestCase):
     def test_unix_endpoint_format_and_length(self) -> None:
         mod = _load_module()
-        for plat in ("darwin", "linux"):
-            endpoint = mod.make_endpoint(plat, 4242, "abcd1234")
-            self.assertEqual(endpoint, "/tmp/gpui-pilot-verify-4242-abcd1234.sock")
+        with mock.patch.object(tempfile, "gettempdir", return_value="/custom-tmp"):
+            for plat in ("darwin", "linux"):
+                endpoint = mod.make_endpoint(plat, 4242, "abcd1234")
+                self.assertEqual(endpoint, str(Path("/custom-tmp") / "gp-abcd1234.sock"))
+                self.assertLess(len(endpoint.encode("utf-8")), 100)
+
+    def test_unix_endpoint_uses_explicit_socket_dir(self) -> None:
+        mod = _load_module()
+        with tempfile.TemporaryDirectory(prefix="gpv-") as sock_dir:
+            endpoint = mod.make_endpoint("darwin", 4242, "abcd1234", socket_dir=sock_dir)
+            self.assertEqual(endpoint, str(Path(sock_dir) / "gp-abcd1234.sock"))
             self.assertLess(len(endpoint.encode("utf-8")), 100)
 
     def test_unix_endpoint_rejects_overlong_token(self) -> None:
         mod = _load_module()
         with self.assertRaises(ValueError):
             mod.make_endpoint("linux", 12345, "x" * 100)
+
+    def test_unix_endpoint_rejects_leading_dash_and_separators(self) -> None:
+        mod = _load_module()
+        with self.assertRaises(ValueError):
+            mod.make_endpoint("linux", 1, "abcd", socket_dir="-bad")
+        with self.assertRaises(ValueError):
+            mod.make_endpoint("linux", 1, "a/b")
+        with self.assertRaises(ValueError):
+            mod.make_endpoint("linux", 1, "..")
 
     def test_windows_named_pipe_endpoint(self) -> None:
         mod = _load_module()
@@ -45,6 +64,35 @@ class MakeEndpointTests(unittest.TestCase):
         mod = _load_module()
         with self.assertRaises(ValueError):
             mod.make_endpoint("darwin", 1, "   ")
+
+
+class ValidateOutDirTests(unittest.TestCase):
+    def test_accepts_repo_and_temp_paths(self) -> None:
+        mod = _load_module()
+        repo_out = ROOT / "target" / "pilot-runs" / "unit-check"
+        self.assertEqual(mod._validate_out_dir(repo_out, ROOT), Path(os.path.realpath(repo_out)))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_out = Path(tmp) / "out"
+            self.assertEqual(mod._validate_out_dir(tmp_out, ROOT), Path(os.path.realpath(tmp_out)))
+
+    def test_rejects_traversal_etc_symlink_and_leading_dash(self) -> None:
+        mod = _load_module()
+        with self.assertRaises(ValueError):
+            mod._validate_out_dir("-flag-like", ROOT)
+        with self.assertRaises(ValueError):
+            mod._validate_out_dir("foo/../bar", ROOT)
+        with self.assertRaises(ValueError):
+            mod._validate_out_dir("bad\x00path", ROOT)
+        if os.name == "posix":
+            with self.assertRaises(ValueError):
+                mod._validate_out_dir("/etc/gpui-pilot-out", ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "real"
+            target.mkdir()
+            link = Path(tmp) / "link"
+            link.symlink_to(target)
+            with self.assertRaises(ValueError):
+                mod._validate_out_dir(link, ROOT)
 
 
 class BinaryPathTests(unittest.TestCase):

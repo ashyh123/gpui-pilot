@@ -198,7 +198,7 @@
 
 | 应用 | Commit / 技术栈 | 主要发现 | 后续动作 |
 | --- | --- | --- | --- |
-| `Y-ASLant/ElegantClipboard` | `efd0613` · `gpui-kit 1.0.0` + `0.13` bridge | 引导页 Step 2/4 垂直文字裁切；macOS 提示硬编码 `Ctrl+Alt+Z` / `Ctrl + wheel` | 已提交修复 PR：[Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215)（184 passed, 0 failed） |
+| `Y-ASLant/ElegantClipboard` | `efd0613` · `gpui-kit 1.0.0` + `0.13` bridge | 引导页 Step 2/4 垂直文字裁切；macOS 提示硬编码 `Ctrl+Alt+Z` / `Ctrl + wheel` | **Merged**（`2026-12-22`，Windows/Ubuntu/macOS CI 全绿）：[Y-ASLant/ElegantClipboard#215](https://github.com/Y-ASLant/ElegantClipboard/pull/215)（184 passed, 0 failed） |
 | `udvlp/UmlCraft` | `f249ff6` · `gpui-kit 1.0` | `Button#find` / `zoom-reset` 视觉 `⌘` 与 A11y `Ctrl` 不一致；Properties 文本框与 split ribbon 下拉菜单缺无障碍标签 | 已提交修复 PR：[udvlp/UmlCraft#128](https://github.com/udvlp/UmlCraft/pull/128)（100 passed, 0 failed） |
 | `carlosxfelipe/files` | `34bdf6a` · 纯 `gpui 0.3.0`（无 `gpui-kit`） | 83 处 `.id()` 但 0 个 AccessKit 节点；`420×600` 顶栏重叠裁切；触发 macOS 后台 `10ms` 轮询间歇超时 | 已据此修复 `gpui-pilot` 本身（见下），暂未对外提 PR |
 
