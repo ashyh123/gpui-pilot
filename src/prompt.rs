@@ -5,7 +5,7 @@
 //! hosts call [`install_prompt_builder`] to render prompts as an accessible
 //! GPUI modal dialog instead.
 
-use gpui::{
+use crate::gpui::{
     div, px, rgba, App, AppContext as _, Context, ElementId, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, PromptButton,
     PromptHandle, PromptLevel, PromptResponse, Render, RenderablePromptHandle, Role,
@@ -160,7 +160,7 @@ impl Render for PilotPromptView {
                     .child(
                         div()
                             .text_size(px(15.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_weight(crate::gpui::FontWeight::SEMIBOLD)
                             .text_color(rgba(0x111827ff))
                             .child(self.message.clone()),
                     )
@@ -186,7 +186,7 @@ impl Render for PilotPromptView {
 #[cfg(test)]
 mod tests {
     use super::allow_enter_confirm;
-    use gpui::PromptLevel;
+    use crate::gpui::PromptLevel;
 
     #[test]
     fn enter_confirm_blocked_for_warning_and_critical_prompts() {

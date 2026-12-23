@@ -1,6 +1,6 @@
 //! GPUI inspection, hit-testing, guarded event dispatch, and layered frame capture.
 
-use gpui::{
+use crate::gpui::{
     accesskit::{Action, Node, NodeId},
     point, px, size, App, Bounds, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Role, ScrollDelta, ScrollEvent,
@@ -249,7 +249,7 @@ pub fn act(
                 PlatformInput::Scroll(ScrollEvent {
                     position: p,
                     delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-                    touch_phase: gpui::TouchPhase::Moved,
+                    touch_phase: crate::gpui::TouchPhase::Moved,
                     ..Default::default()
                 }),
                 cx,

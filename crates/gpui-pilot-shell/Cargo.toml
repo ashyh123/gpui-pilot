@@ -9,6 +9,7 @@ description = "Native Shell adapter and automated bug-capture plugin for GPUI Pi
 default = []
 pilot-bug-capture = []
 gpui = ["gpui-pilot/gpui", "dep:gpui"]
+gpui-fast = ["gpui-pilot/gpui-fast", "dep:gpui_fast"]
 
 [dependencies]
 base64 = "0.22"
@@ -18,3 +19,4 @@ serde_json = "1"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 gpui = { version = "=0.3.0", default-features = false, optional = true }
+gpui_fast = { package = "gpui-fast", version = "=0.1.23", default-features = false, optional = true }

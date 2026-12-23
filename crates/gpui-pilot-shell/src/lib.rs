@@ -1,5 +1,11 @@
 //! Native Shell adapter and automated bug-capture plugin for GPUI Pilot.
 
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    any(feature = "gpui", feature = "gpui-fast")
+))]
+pub(crate) use gpui_pilot::__gpui as gpui;
+
 /// Whether automated bug capture is active for this build configuration.
 pub const fn is_capture_enabled() -> bool {
     cfg!(any(debug_assertions, feature = "pilot-bug-capture"))
@@ -14,7 +20,7 @@ pub mod shell;
 
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui"
+    any(feature = "gpui", feature = "gpui-fast")
 ))]
 pub use bridge::attach_from_env;
 pub use bridge::ShellBugMonitor;

@@ -318,12 +318,12 @@ impl ShellBugMonitor {
 /// Starts a `gpui-pilot` server from environment variables with automatic [`ShellBugMonitor`] wiring.
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
-    feature = "gpui"
+    any(feature = "gpui", feature = "gpui-fast")
 ))]
 pub fn attach_from_env(
     config: ShellHostConfig,
     out_root: Option<PathBuf>,
-    cx: &mut gpui::App,
+    cx: &mut crate::gpui::App,
 ) -> Result<
     Option<(gpui_pilot::PilotServerHandle, ShellBugMonitor)>,
     gpui_pilot::protocol::PilotError,

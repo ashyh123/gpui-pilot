@@ -16,6 +16,7 @@ path = "src/bin/gpui_pilot.rs"
 [features]
 default = []
 gpui = ["dep:gpui", "dep:gpui_platform_macos", "dep:gpui_platform_windows", "dep:gpui_platform_linux"]
+gpui-fast = ["dep:gpui_fast", "dep:gpui_fast_platform"]
 
 [dependencies]
 base64 = "0.22"
@@ -40,6 +41,9 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 # Only an application embedding the server needs the patched host.
 gpui = { version = "=0.3.0", default-features = false, optional = true }
+gpui_fast = { package = "gpui-fast", version = "=0.1.23", default-features = false, optional = true }
+# Single cross-platform wrapper; enables `render_to_image` (`test-support`) and macOS shader/font paths.
+gpui_fast_platform = { package = "gpui-fast-platform", version = "=0.1.23", default-features = false, features = ["test-support", "runtime_shaders", "font-kit"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Enable the upstream offscreen image path without patching Metal or AppKit.
