@@ -62,6 +62,24 @@ Connect via the `gpui-pilot` MCP server (`ui_*`) first; use the `gpui-pilot` CLI
 
 ## 3. Passive Bug Bundle Triage
 
+### Auto-Wiring Setup
+
+With `gpui-pilot-shell = { path = "...", features = ["gpui"] }`, enable server + passive bundle capture in one call (store the returned handle for the session):
+
+```rust
+let _pilot = gpui_pilot_shell::attach_from_env(
+    gpui_pilot_shell::ShellHostConfig::default(),
+    Some("target/pilot-bugs".into()),
+    cx,
+)?;
+```
+
+`attach_from_env` starts `PilotServerBuilder::from_env()`, installs the redacted panic hook, feeds `observe` frames, decoded PNGs, action inputs, and errors into `BugCollector`, and exports redacted Bug Bundles on detected findings. It returns `Ok(None)` when `GPUI_PILOT` / `GPUI_PILOT_SOCKET` is unset.
+
+For a custom `UiReviewHost`, construct `ShellBugMonitor::new(config, out_root).with_panic_hook()` and pass `monitor.rpc_observer()` to `PilotServerBuilder::with_observer(...)`. See [docs/embedding.md](../../docs/embedding.md) for the full snippet and release-build notes.
+
+### Bundle Contents & Triage
+
 When `pilot-bug-capture` triggers on a panic or high-confidence detector (`crash/panic`, `focus black hole / modal escape`, `occluded / zero-size control`, or `dead click`), it writes a self-contained directory:
 
 ```text

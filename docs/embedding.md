@@ -47,6 +47,50 @@ Start one server per application. For multiple windows, keep the handle in share
 
 Give interactive controls stable IDs and accessible names. A minimal button might start with `div().id("inc-btn").role(Role::Button).aria_label("Increment")` before its click handler. Use a custom [UiReviewHost](../src/host.rs) to restrict available windows, describe overlays or include non-sensitive state in the timeline. SimpleHost exposes the app's open windows and has no knowledge of per-app private modes.
 
+### Optional: auto-wired bug capture (`gpui-pilot-shell`)
+
+For Native Shell apps that want passive, redacted Bug Bundles alongside the Pilot server, depend on `gpui-pilot-shell` with the `gpui` feature enabled instead of wiring `BugCollector` manually:
+
+```toml
+[features]
+pilot = ["dep:gpui-pilot-shell"]
+
+[dependencies]
+gpui-pilot-shell = { path = "../gpui-pilot/crates/gpui-pilot-shell", optional = true, features = ["gpui"] }
+```
+
+In your app initializer (holding the returned `Option<(PilotServerHandle, ShellBugMonitor)>` for the session so the server stays open):
+
+```rust
+let _pilot = gpui_pilot_shell::attach_from_env(
+    gpui_pilot_shell::ShellHostConfig::default(),
+    Some("target/pilot-bugs".into()),
+    cx,
+)?;
+```
+
+`attach_from_env` calls `PilotServerBuilder::from_env()`, installs the redacted panic hook (when `out_root` is `Some`), attaches an RPC observer that feeds `observe` frames, decoded PNG screenshots, action inputs, and RPC errors into `BugCollector`, and exports redacted Bug Bundles whenever detectors emit findings. Like `PilotServer::start_from_env`, it returns `Ok(None)` when neither `GPUI_PILOT` nor `GPUI_PILOT_SOCKET` is set.
+
+If your app supplies a custom [`UiReviewHost`](../src/host.rs), build the server explicitly with `PilotServerBuilder` and `ShellBugMonitor`:
+
+```rust
+let _pilot = gpui_pilot::PilotServerBuilder::from_env()
+    .map(|builder| {
+        let monitor = gpui_pilot_shell::ShellBugMonitor::new(
+            gpui_pilot_shell::ShellHostConfig::default(),
+            Some("target/pilot-bugs".into()),
+        )
+        .with_panic_hook();
+        let handle = builder
+            .with_observer(monitor.rpc_observer())
+            .start(my_host, cx)?;
+        Ok::<_, gpui_pilot::protocol::PilotError>((handle, monitor))
+    })
+    .transpose()?;
+```
+
+Omit `--features pilot` and `--config "$PILOT_CONFIG"` from production release builds.
+
 ## 3. Launch and inspect
 
 Zero-config auto-discovery (recommended):

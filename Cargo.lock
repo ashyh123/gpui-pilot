@@ -1507,8 +1507,6 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1606,6 +1604,8 @@ dependencies = [
 name = "gpui-pilot-shell"
 version = "0.1.2"
 dependencies = [
+ "base64 0.22.1",
+ "gpui",
  "gpui-pilot",
  "serde",
  "serde_json",

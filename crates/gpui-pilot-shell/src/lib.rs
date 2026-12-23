@@ -5,12 +5,19 @@ pub const fn is_capture_enabled() -> bool {
     cfg!(any(debug_assertions, feature = "pilot-bug-capture"))
 }
 
+pub mod bridge;
 pub mod bundle;
 pub mod collector;
 pub mod detector;
 pub mod redaction;
 pub mod shell;
 
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    feature = "gpui"
+))]
+pub use bridge::attach_from_env;
+pub use bridge::ShellBugMonitor;
 pub use bundle::BundleWriter;
 pub use collector::{install_panic_hook, BugCollector};
 pub use detector::{default_detectors, BugDetector, Finding, Severity};
