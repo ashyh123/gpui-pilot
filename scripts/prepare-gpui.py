@@ -56,21 +56,23 @@ def _make_target_spec(
     )
 
 
+_GPUI_SPEC = _make_target_spec(
+    "gpui",
+    "0.3.0",
+    # crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
+    "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
+    frozenset({"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}),
+)
+_GPUI_FAST_SPEC = _make_target_spec(
+    "gpui-fast",
+    "0.1.23",
+    # crates.io registry checksum for gpui-fast 0.1.23, also recorded in Cargo.lock.
+    "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39",
+    frozenset({"0.1.23", "^0.1.23", "=0.1.23", "^0.1", "0.1", "~0.1.23", "~0.1"}),
+)
 TARGETS: dict[str, TargetSpec] = {
-    "gpui": _make_target_spec(
-        "gpui",
-        "0.3.0",
-        # crates.io registry checksum for gpui 0.3.0, also recorded in Cargo.lock.
-        "92c8921628e3982138048a3f759d156040a440ca299c99977a8472e4c311035c",
-        frozenset({"0.3.0", "^0.3.0", "=0.3.0", "^0.3", "0.3", "~0.3.0", "~0.3"}),
-    ),
-    "gpui-fast": _make_target_spec(
-        "gpui-fast",
-        "0.1.23",
-        # crates.io registry checksum for gpui-fast 0.1.23, also recorded in Cargo.lock.
-        "40c4466236cb0d02818afc625222bf6189ae9b4e8013c57c6df3cadaab304d39",
-        frozenset({"0.1.23", "^0.1.23", "=0.1.23", "^0.1", "0.1", "~0.1.23", "~0.1"}),
-    ),
+    "gpui": _GPUI_SPEC,
+    "gpui-fast": _GPUI_FAST_SPEC,
 }
 DEFAULT_TARGET = "gpui"
 
@@ -86,11 +88,12 @@ _CARGO_TREE_GPUI_RE = TARGETS[DEFAULT_TARGET].tree_re
 def _resolve_target(target: str | TargetSpec = DEFAULT_TARGET) -> TargetSpec:
     if isinstance(target, TargetSpec):
         return target
-    spec = TARGETS.get(target)
-    if spec is None:
-        choices = ", ".join(TARGETS)
-        raise SystemExit(f"Invalid --target {target!r}: expected one of {choices}")
-    return spec
+    if target == "gpui":
+        return _GPUI_SPEC
+    if target == "gpui-fast":
+        return _GPUI_FAST_SPEC
+    choices = ", ".join(TARGETS)
+    raise SystemExit(f"Invalid --target {target!r}: expected one of {choices}")
 
 
 def _validate_path_value(raw: str | os.PathLike[str], label: str) -> Path:
