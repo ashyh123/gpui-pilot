@@ -220,3 +220,11 @@
 | `longbridge/nsh`（★5,485） | `8a9abe3` · `examples/embed-gpui` · `gpui-kit 1.0.0` (`features = ["gpui-fast"]`, `gpui-fast 0.1.23`) | 据此新增 `gpui-fast 0.1.23` 支持（[PR #33](https://github.com/ashyh123/gpui-pilot/pull/33)）。一行 `gpui_pilot_shell::attach_from_env(...)` 接入成功，在 `GPUI_PILOT_BACKGROUND=1` 下 0 超时，暴露 **28→30** 个实时节点（GPUI Kit 宿主 + 双嵌入 NSH TSX 面板）；缩窄至 `480×600` 时复现 `Buy`/`Sell` 重叠与 `AAPL` 挤压，并自动导出 **4 个 `shell.occluded_or_zero_bounds` Bug Bundle**。 |
 | `gitbutlerapp/gitbutler`（★22,132） | `fdb1728` · Zed git rev `28d0a3547`（`gpui 0.2.2`） | `0002-local-a11y-frame-inspection.patch` 可**无冲突直接应用**；`0.3.0` 主补丁有 3 处小 hunk 漂移。 |
 | `0xfe-project/eta`（★619） | `f51c428` · 纯 TS/TSX `nsh 0.10.0`（无 `Cargo.toml`） | 验证纯 TSX `nsh` 应用需经由 `longbridge/nsh` 宿主（`nsh-gpui-host`）接入，无需改写应用本身。 |
+
+---
+
+## 合成 AccessKit 子树与 `nsh v0.10.0` / `eta#1772` 实测（2026-12-24，PR #34 / `v0.2.2`）
+
+- **`gpui-pilot` [PR #34](https://github.com/ashyh123/gpui-pilot/pull/34)（Merged，`c7e3516`）**：在 `patches/gpui-0.3.0.patch` 与 `patches/gpui-fast-0.1.23.patch` 中新增 `A11y::should_build()`（覆盖 `Window::is_a11y_active`、`pushed_a11y_node` 及 `gpui-fast` 的 `src/fast/a11y.rs` / `src/fast/layers/lists.rs` 门控），并在 `src/protocol.rs` 新增 `scale_accesskit_bounds` 纯函数及单元测试、在 `src/engine.rs` 对合成节点回退 `author_id`（`testID`）与中心命中点，无需修改 `nsh` 源码即可在本地检视完整 TSX AccessKit 树。
+- **`longbridge/nsh` `v0.10.0` 实机复测**：`snapshot` 从仅 `1` 个 `Window` 根节点扩展为完整 TSX 控件（含 `ProgressIndicator "loadingEta"`、`Button#probe-btn "Count 0"`），并完成实时点击状态变更（`Count 0` → `Count 1`）。
+- **[0xfe-project/eta#1772](https://github.com/0xfe-project/eta/pull/1772)（Merged，`Fixes #1705`）**：使用 GPUI Pilot 在 `nsh-gpui-host` 上复现并实机验证窄窗口工作区骨架屏溢出修复（`fix(client): constrain workspace skeleton blocks within narrow chat pane`）。

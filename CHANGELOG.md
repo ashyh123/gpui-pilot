@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-24
+
+Patch release adding synthetic AccessKit subtree support (`a11y_synthetic_children`) for `longbridge/nsh` and custom GPUI elements without activating OS assistive technologies, plus the merged `0xfe-project/eta#1772` upstream fix verified live with GPUI Pilot.
+
+### Added
+- **Synthetic AccessKit subtree support ([PR #34](https://github.com/ashyh123/gpui-pilot/pull/34))**: added `A11y::should_build()` in both `patches/gpui-0.3.0.patch` and `patches/gpui-fast-0.1.23.patch` (switching `Window::is_a11y_active`, the `pushed_a11y_node` gate, and `gpui-fast`'s `src/fast/a11y.rs` and `src/fast/layers/lists.rs` gates to `should_build()` while keeping `is_active()` faithful to OS assistive technology state).
+- **Synthetic node bounds scaling & hit-point fallback ([PR #34](https://github.com/ashyh123/gpui-pilot/pull/34))**: added pure helper `scale_accesskit_bounds` and unit test `scale_accesskit_bounds_scales_and_clamps_to_viewport` in `src/protocol.rs`; updated `src/engine.rs` so synthetic nodes fall back to `author_id` (`testID`) and center hit-point `(x + w * 0.5, y + h * 0.5)` while preserving painted-node, `root`, `PasswordInput`, `clickable`, and `hit` behavior — unlocking full TSX AccessKit trees and live clicks on `longbridge/nsh` apps without modifying `nsh` source.
+
+### Field Trials & Upstream
+- **[0xfe-project/eta#1772](https://github.com/0xfe-project/eta/pull/1772) (**Merged**)**: `Fixes #1705` narrow-window workspace skeleton overflow (`fix(client): constrain workspace skeleton blocks within narrow chat pane`), reproduced and verified live with GPUI Pilot on `nsh-gpui-host`.
+- **Live `nsh v0.10.0` verification**: expanded `snapshot` from `1` root `Window` node to full TSX controls (`ProgressIndicator "loadingEta"`, `Button#probe-btn "Count 0"`) and verified live click state transitions (`Count 0` → `Count 1`).
+
 ## [0.2.1] - 2026-12-24
 
 Patch release adding first-class `gpui-fast 0.1.23` support, `prepare-gpui.py --check` fixes, CI/SonarCloud hardening, and live verification on `longbridge/nsh`.
