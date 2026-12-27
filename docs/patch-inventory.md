@@ -87,10 +87,11 @@ Total: **7 hook groups** across **6 files** (345 diff lines in [`patches/gpui-0.
 ### 2.4 `ui_review_control` + `ReviewControl` collection in `div.rs`
 
 - **Exact patch file & symbols**:
-  - `src/window.rs`: `pub struct ReviewControl { pub id: String, pub bounds: Bounds<Pixels>, pub hitbox: Option<HitboxId>, pub handles_pointer: bool }`, `Window::review_controls: FxHashMap<accesskit::NodeId, ReviewControl>`, `pub fn Window::ui_review_control(&self, id: accesskit::NodeId) -> Option<&ReviewControl>`.
+  - `src/window.rs`: `pub struct ReviewControl { pub id: String, pub bounds: Bounds<Pixels>, pub hitbox: Option<HitboxId>, pub handles_pointer: bool }`, `Window::review_controls: FxHashMap<accesskit::NodeId, ReviewControl>`, `pub fn Window::ui_review_control(&self, id: accesskit::NodeId) -> Option<&ReviewControl>`, `pub fn Window::ui_review_unpainted(&self, id: accesskit::NodeId) -> bool` (a real element in `a11y.node_bounds` without a `ReviewControl`; always `false` for synthetic nodes).
   - `src/elements/div.rs`: inside `Interactivity::paint` (`window.with_element_opacity`), when `window.a11y.inspecting && window.element_opacity() > 0.0`, if `global_id` maps to a `node_id` present in `window.a11y.node_bounds`, inserts a `ReviewControl` with clipped `bounds.intersect(&window.content_mask().bounds)`, leaf `id` (`global_id.last().map(ToString::to_string).unwrap_or_default()`), `hitbox.map(|hit| hit.id)`, and `handles_pointer`.
 - **Call sites in `gpui-pilot`**:
   - [`src/engine.rs`](../src/engine.rs#L66): `control` looks up `window.ui_review_control(id)` to get clipped bounds and leaf `id` string.
+  - [`src/engine.rs`](../src/engine.rs#L85): `control` skips nodes for which `window.ui_review_unpainted(id)` is true, so only synthetic nodes use the AccessKit-bounds fallback.
   - [`src/timeline.rs`](../src/timeline.rs#L631): `target` looks up `w.ui_review_control(*key)` for pointer target resolution (filtering by `bounds.contains(&pos)` and sorting by `!c.handles_pointer` and area).
   - [`src/timeline.rs`](../src/timeline.rs#L642): `target` looks up `w.ui_review_control(focus?)` for keyboard target `id`.
 - **Test / smoke-check coverage**:
