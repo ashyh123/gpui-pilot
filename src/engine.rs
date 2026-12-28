@@ -109,12 +109,10 @@ pub fn control(
     }
     let x = f32::from(bounds.origin.x);
     let y = f32::from(bounds.origin.y);
-    let position = if painted.is_some() {
-        sample_hit_point(window, id, x, y, w, h)
-    } else if !root {
-        Some(point(px(x + w * 0.5), px(y + h * 0.5)))
-    } else {
+    let position = if root {
         None
+    } else {
+        sample_hit_point(window, id, x, y, w, h)
     };
     let handles_pointer = painted.is_some_and(|c| {
         c.handles_pointer || position.is_some_and(|p| window.ui_review_handles_pointer(id, p))
@@ -661,5 +659,102 @@ mod tests {
         let mut child_ctx_changed = base;
         compute_guard_token(&mut child_ctx_changed, false, Some(NodeId(10)), &ctx_b);
         assert_ne!(child_a["token"], child_ctx_changed["token"]);
+    }
+
+    /// What is drawn over, or around, the synthetic button.
+    #[derive(Clone, Copy, Debug)]
+    enum Cover {
+        Nothing,
+        /// Drawn on top, but lets the pointer through.
+        Decoration,
+        Occluding,
+        Clickable,
+        LeftHalf,
+        ScrolledOut,
+    }
+
+    struct SyntheticView(Cover);
+
+    impl crate::gpui::Render for SyntheticView {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut crate::gpui::Context<Self>,
+        ) -> impl crate::gpui::IntoElement {
+            use crate::gpui::{div, prelude::*};
+            let owner = div()
+                .id("owner")
+                .role(Role::Group)
+                .w(px(200.))
+                .h(px(40.))
+                .a11y_synthetic_children(|builder| {
+                    let bounds = builder.parent_node().bounds().expect("owner bounds");
+                    let id = builder.synthetic_node_id("button");
+                    let mut node = Node::new(Role::Button);
+                    node.set_author_id("synthetic");
+                    node.set_bounds(bounds);
+                    node.add_action(Action::Click);
+                    builder.push_child(id, node);
+                });
+            let cover = || div().id("cover").absolute().top_0().left_0().h(px(40.));
+            let base = div().relative().size_full();
+            match self.0 {
+                Cover::Nothing => base.child(owner),
+                Cover::Decoration => base.child(owner).child(cover().w(px(200.))),
+                Cover::Occluding => base.child(owner).child(cover().w(px(200.)).occlude()),
+                Cover::Clickable => base
+                    .child(owner)
+                    .child(cover().w(px(200.)).on_click(|_, _, _| {})),
+                Cover::LeftHalf => base.child(owner).child(cover().w(px(110.)).occlude()),
+                Cover::ScrolledOut => base.child(
+                    div()
+                        .w(px(200.))
+                        .h(px(40.))
+                        .overflow_hidden()
+                        .child(div().h(px(60.)).flex_none())
+                        .child(owner),
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn synthetic_controls_are_hit_only_where_nothing_blocks_them() {
+        for (cover, expected) in [
+            (Cover::Nothing, Some(100.)),
+            (Cover::Decoration, Some(100.)),
+            (Cover::Occluding, None),
+            (Cover::Clickable, None),
+            (Cover::LeftHalf, Some(150.)),
+            (Cover::ScrolledOut, None),
+        ] {
+            let mut cx = crate::gpui::TestAppContext::single();
+            let handle = cx.add_window(|_, _| SyntheticView(cover));
+            let (value, position) = handle
+                .update(&mut cx, |_, window, cx| {
+                    // Drawing needs the view released, as in `handle_request`.
+                    let handle = window.window_handle();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    cx.defer(move |cx| {
+                        let found = handle.update(cx, |_, window, cx| {
+                            inspect(window, cx, |window, _| {
+                                let (tree, focus, _) = window.ui_review_frame().unwrap();
+                                tree.nodes.iter().find_map(|(id, node)| {
+                                    (node.author_id() == Some("synthetic")).then(|| {
+                                        control(window, *id, node, focus, &Value::Null).unwrap()
+                                    })
+                                })
+                            })
+                        });
+                        tx.send(found.unwrap().unwrap()).unwrap();
+                    });
+                    rx
+                })
+                .unwrap()
+                .recv()
+                .unwrap();
+            assert_eq!(position.map(|p| f32::from(p.x)), expected, "{cover:?}");
+            assert_eq!(value["hit"], expected.is_some(), "{cover:?}");
+        }
     }
 }

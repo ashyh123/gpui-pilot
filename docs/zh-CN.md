@@ -91,16 +91,17 @@ gpui-pilot --mcp
 ## 兼容性
 
 - **GPUI 0.3.0** — crates.io 发布版本，在 `target/` 内应用补丁。
+- **gpui-fast 0.1.23** — 用 `gpui-fast` feature 代替 `gpui`，并运行 `scripts/prepare-gpui.py --target gpui-fast`。
 - **GPUI Kit 1.0** — 标准 GPUI 后端（可通过 `./scripts/demo.sh --kit` 验证）。
 - **gpui-component 1.0** — 已通过 [`examples/component-check/`](../examples/component-check/) 验证（详见 [`docs/release-issues.md`](release-issues.md)）。
 
-CLI 通过 Unix socket 工作，目前无 Windows 原生宿主或通用桌面截屏。控件需要稳定的 ID 和无障碍元数据才能被可靠识别；自绘区域和系统原生菜单可能需要单独检查。
+CLI 在 macOS 和 Linux 上通过 Unix socket 连接应用，在 Windows 上使用命名管道。它只能看到 GPUI 窗口，看不到桌面上的其他内容。控件需要稳定的 ID 和无障碍元数据才能被可靠识别；自绘区域和系统原生菜单可能需要单独检查。
 
 ## 当前状态
 
-- **仅支持 macOS** 原生宿主。
+- **以 macOS 为主。** Windows 宿主已在 Windows Server 2022 上通过跨平台检查（v0.2.0）；Linux 宿主尚未完整跑过，也不支持截图。快速上手脚本仅适用于 macOS。
 - **仅限开发构建** — `PilotServer::start_from_env` 在 release 构建下为空操作。
-- **需要一处小规模 GPUI 补丁** — 共 6 个文件、7 组钩子，详见 [`docs/patch-inventory.md`](patch-inventory.md)。
+- **需要一处小规模 GPUI 补丁** — 共 7 个文件、7 组钩子，详见 [`docs/patch-inventory.md`](patch-inventory.md)。
 - **上游 PR 推进中** — 首个最小辅助方法（`Window::dispatch_text_input`）已提交为 [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841)（详情见 [`patches/upstream/README.md`](../patches/upstream/README.md)）。
 - **真实案例** — 使用 Pilot 在 `markverse-app/markverse` 中发现并验证的设置页无障碍修复已合并至 [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96)。
 

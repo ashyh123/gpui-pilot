@@ -38,7 +38,7 @@ index 8a71550..39a7fb6 100644
 
      /// Hide the application at the platform level.
 diff --git a/src/element.rs b/src/element.rs
-index 8aa8f07..e423d8c 100644
+index 8aa8f07..8b703d7 100644
 --- a/src/element.rs
 +++ b/src/element.rs
 @@ -454,7 +454,7 @@ impl<E: Element> Drawable<E> {
@@ -50,6 +50,28 @@ index 8aa8f07..e423d8c 100644
                      if let Some(global_id) = global_id.as_ref() {
                          if let Some(role) = self.element.a11y_role() {
                              let node_id = global_id.accesskit_node_id();
+@@ -516,6 +516,7 @@ impl<E: Element> Drawable<E> {
+                             element_id: global_id.last().map(|id| format!("{id:?}")),
+                             source_location: self.element.source_location(),
+                         };
++                        let first_synthetic = window.a11y.nodes.review_node_count();
+                         let mut builder = A11ySubtreeBuilder::new(
+                             global_id.accesskit_node_id(),
+                             &mut window.a11y.nodes,
+@@ -527,6 +528,13 @@ impl<E: Element> Drawable<E> {
+                         self.element
+                             .a11y_synthetic_children(&mut prepaint, &mut builder);
+                         crate::fast::a11y::finish_synthetic_children(builder);
++                        if window.a11y.inspecting {
++                            let behind = window.next_frame.hitboxes.len();
++                            let mask = window.content_mask();
++                            for id in window.a11y.nodes.review_nodes_since(first_synthetic) {
++                                window.review_synthetic.insert(id, (behind, mask.clone()));
++                            }
++                        }
+                     }
+                     window.a11y.nodes.pop();
+                 }
 diff --git a/src/elements/div.rs b/src/elements/div.rs
 index 9afea64..46eae66 100644
 --- a/src/elements/div.rs
@@ -217,7 +239,7 @@ index 49cd4e9..1ef1b39 100644
              || self.next_frame.retained.by_id.contains_key(id)
              || crate::fast::layers::paint::inside_layer(self)
 diff --git a/src/window.rs b/src/window.rs
-index b958f87..cc94b2b 100644
+index b958f87..8a0a10b 100644
 --- a/src/window.rs
 +++ b/src/window.rs
 @@ -87,6 +87,22 @@ use crate::util::{
@@ -243,7 +265,7 @@ index b958f87..cc94b2b 100644
  /// Default window size used when no explicit size is provided.
  pub const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.));
 
-@@ -1666,6 +1682,10 @@ pub struct Window {
+@@ -1666,6 +1682,13 @@ pub struct Window {
      #[cfg(feature = "profiler")]
      debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
      pub(crate) a11y: A11y,
@@ -251,10 +273,13 @@ index b958f87..cc94b2b 100644
 +    review_listener: Option<UiReviewListener>,
 +    pub(crate) review_controls: FxHashMap<accesskit::NodeId, ReviewControl>,
 +    pub(crate) review_pointer_hitboxes: FxHashSet<HitboxId>,
++    /// Per synthetic node: how many hitboxes existed once its owner was prepainted, and the
++    /// clip it was laid out under. Later hitboxes are in front of it.
++    pub(crate) review_synthetic: FxHashMap<accesskit::NodeId, (usize, ContentMask<Pixels>)>,
  }
 
  #[derive(Clone, Debug, Default)]
-@@ -2051,8 +2071,8 @@ impl Window {
+@@ -2051,8 +2074,8 @@ impl Window {
                  app_owns_titlebar_drag,
                  is_resizable,
                  is_minimizable,
@@ -265,7 +290,7 @@ index b958f87..cc94b2b 100644
                  display_id,
                  window_min_size,
                  app_id: app_id.clone(),
-@@ -2076,6 +2096,16 @@ impl Window {
+@@ -2076,6 +2099,16 @@ impl Window {
          let modifiers = platform_window.modifiers();
          let capslock = platform_window.capslock();
          let content_size = platform_window.content_size();
@@ -282,7 +307,7 @@ index b958f87..cc94b2b 100644
          let scale_factor = platform_window.scale_factor();
          let appearance = platform_window.appearance();
          let text_system = Rc::new(WindowTextSystem::new(cx.text_system().clone()));
-@@ -2640,7 +2670,12 @@ impl Window {
+@@ -2640,7 +2673,12 @@ impl Window {
              let mut cx = cx.to_async();
              Box::new(move |event| {
                  handle
@@ -296,18 +321,19 @@ index b958f87..cc94b2b 100644
                      .with_context(|| {
                          format!("dispatching input for window {:?}", handle.window_id())
                      })
-@@ -2876,6 +2911,10 @@ impl Window {
+@@ -2876,6 +2914,11 @@ impl Window {
              inspector: None,
              #[cfg(feature = "profiler")]
              debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
 +            review_controls: FxHashMap::default(),
 +            review_pointer_hitboxes: FxHashSet::default(),
++            review_synthetic: FxHashMap::default(),
 +            background_ui_review: cx.background_ui_review,
 +            review_listener: None,
              a11y: A11y::new(
                  a11y_active_flag,
                  accessibility_force_disabled,
-@@ -4480,6 +4519,9 @@ impl Window {
+@@ -4480,6 +4523,9 @@ impl Window {
              self.debug_frame_overlay.record_frame(draw_duration);
          }
 
@@ -317,16 +343,17 @@ index b958f87..cc94b2b 100644
          // Exit the scope to obtain the arena-clear token this draw owes; the
          // scope's teardown itself happens in `ElementArenaScope::drop`.
          arena_scope.exit(&cx.element_arena)
-@@ -4581,6 +4623,8 @@ impl Window {
+@@ -4581,6 +4627,9 @@ impl Window {
 
          self.a11y.sync_active_flag();
          if self.a11y.is_active() {
 +            self.review_controls.clear();
 +            self.review_pointer_hitboxes.clear();
++            self.review_synthetic.clear();
              self.a11y.begin_frame();
          }
 
-@@ -4691,7 +4735,9 @@ impl Window {
+@@ -4691,7 +4740,9 @@ impl Window {
          self.a11y.sync_active_flag();
          let a11y_active_end_of_frame = self.a11y.is_active();
 
@@ -337,7 +364,7 @@ index b958f87..cc94b2b 100644
 
          if a11y_active_start_of_frame {
              // Harvest frame metadata for the debug dump while the live window
-@@ -7891,7 +7937,9 @@ impl Window {
+@@ -7891,7 +7942,9 @@ impl Window {
 
      /// Focus the current window and bring it to the foreground at the platform level.
      pub fn activate_window(&self) {
@@ -348,7 +375,7 @@ index b958f87..cc94b2b 100644
      }
 
      /// Requests that the operating system draw attention to this window.
-@@ -8272,7 +8320,84 @@ impl Window {
+@@ -8272,7 +8325,96 @@ impl Window {
      ///
      /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
      pub fn is_a11y_active(&self) -> bool {
@@ -369,6 +396,7 @@ index b958f87..cc94b2b 100644
 +            self.a11y.inspecting = enabled;
 +            self.review_controls.clear();
 +            self.review_pointer_hitboxes.clear();
++            self.review_synthetic.clear();
 +            self.refresh();
 +        }
 +    }
@@ -391,6 +419,17 @@ index b958f87..cc94b2b 100644
 +
 +    /// Use GPUI's actual z-order, clipping and pointer occlusion rules.
 +    pub fn ui_review_hit(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool {
++        // Synthetic nodes have no hitbox, so look for anything in front that takes the pointer.
++        if let Some((behind, mask)) = self.review_synthetic.get(&id) {
++            let in_front = self.rendered_frame.hitboxes.get(*behind..).unwrap_or_default();
++            return mask.bounds.contains(&position)
++                && !in_front.iter().any(|hitbox| {
++                    (hitbox.behavior != HitboxBehavior::Normal
++                        || self.review_pointer_hitboxes.contains(&hitbox.id))
++                        && hitbox.content_mask.bounds.contains(&position)
++                        && hitbox.bounds.contains(&position)
++                });
++        }
 +        let Some(control) = self.review_controls.get(&id) else { return false };
 +        let Some(wanted) = control.hitbox else { return false };
 +        let hit = self.rendered_frame.hit_test(position);
@@ -435,7 +474,7 @@ index b958f87..cc94b2b 100644
 
      /// Debug representation of the last frame's accessibility information.
 diff --git a/src/window/a11y.rs b/src/window/a11y.rs
-index 1fd0fc1..d73e43f 100644
+index 1fd0fc1..659a039 100644
 --- a/src/window/a11y.rs
 +++ b/src/window/a11y.rs
 @@ -148,6 +148,7 @@ pub(crate) struct A11y {
@@ -478,6 +517,22 @@ index 1fd0fc1..d73e43f 100644
      pub(crate) fn set_focusable(&mut self, node_id: NodeId, focus_id: FocusId) {
          crate::fast::a11y::A11yLog::focusable(&mut self.nodes.fast, node_id, focus_id);
          self.focus_ids.insert(node_id, focus_id);
+@@ -396,6 +406,15 @@ pub(crate) struct A11yNodeBuilder {
+ }
+
+ impl A11yNodeBuilder {
++    pub(crate) fn review_node_count(&self) -> usize {
++        self.all_nodes.len()
++    }
++
++    /// Nodes completed since [`Self::review_node_count`] returned `first`.
++    pub(crate) fn review_nodes_since(&self, first: usize) -> impl Iterator<Item = NodeId> + '_ {
++        self.all_nodes[first..].iter().map(|(id, _)| *id)
++    }
++
+     fn new() -> Self {
+         Self {
+             ids_stack: SmallVec::new(),
 diff --git a/src/window/a11y/debug.rs b/src/window/a11y/debug.rs
 index 3c8b023..6cb35f7 100644
 --- a/src/window/a11y/debug.rs

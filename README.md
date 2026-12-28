@@ -87,16 +87,17 @@ When multiple GPUI apps run at once, select one with `--app <name>` or `--pid <p
 ## Compatibility
 
 - **GPUI 0.3.0** — crates.io release, patched locally inside `target/`.
+- **gpui-fast 0.1.23** — use the `gpui-fast` feature instead of `gpui`, with `scripts/prepare-gpui.py --target gpui-fast`.
 - **GPUI Kit 1.0** — standard GPUI backend (`./scripts/demo.sh --kit`).
 - **gpui-component 1.0** — verified with [`examples/component-check/`](examples/component-check/) (details in [`docs/release-issues.md`](docs/release-issues.md)).
 
-The CLI works over Unix sockets. There is no Windows host or general desktop capture. Controls need stable IDs and accessibility metadata to show up reliably; custom drawing and native system menus may need separate checks.
+The CLI talks to the app over Unix sockets on macOS and Linux, and named pipes on Windows. It only sees GPUI windows, not the rest of the desktop. Controls need stable IDs and accessibility metadata to show up reliably; custom drawing and native system menus may need separate checks.
 
 ## Status
 
-- **macOS only** for the native host.
+- **macOS first.** The Windows host passed the cross-platform check on Windows Server 2022 (v0.2.0). The Linux host has not had a full run yet and has no screenshots. The quickstart scripts are for macOS.
 - **Development builds only** — `PilotServer::start_from_env` is a no-op outside debug builds.
-- **Requires a small GPUI patch** — 7 hook groups across 6 files, documented in [`docs/patch-inventory.md`](docs/patch-inventory.md).
+- **Requires a small GPUI patch** — 7 hook groups across 7 files, documented in [`docs/patch-inventory.md`](docs/patch-inventory.md).
 - **Upstream PR in progress** — the first narrow helper (`Window::dispatch_text_input`) is submitted as [zed-industries/gpui#841](https://github.com/zed-industries/gpui/pull/841) (details in [`patches/upstream/README.md`](patches/upstream/README.md)).
 - **Real-world case** — Settings accessibility fixes caught and verified with Pilot in `markverse-app/markverse` were merged in [markverse-app/markverse#96](https://github.com/markverse-app/markverse/pull/96).
 
