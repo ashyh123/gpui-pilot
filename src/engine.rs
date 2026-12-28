@@ -80,6 +80,11 @@ pub fn control(
     let root = n.role() == Role::Window;
     let view = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
     let painted = window.ui_review_control(id);
+    // Synthetic AccessKit nodes have no painted div of their own. A real element without
+    // one is invisible (e.g. a hover-revealed button) and must not become a target.
+    if !root && window.ui_review_unpainted(id) {
+        return None;
+    }
     let bounds = if root {
         view
     } else if let Some(c) = painted {

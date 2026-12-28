@@ -129,6 +129,8 @@ pilot wait-for --contains "Ship gpui-pilot" --state visible
 echo "[smoke] 5/8 hover-reveal delete + confirmation prompt"
 pilot hover --id inc-btn
 pilot wait-for --id delete-task-1 --state hidden
+# An unpainted control must be absent altogether, not listed without its ID.
+pilot wait-for --role Button --name "Delete Audit accessibility" --state hidden
 pilot hover --id task-card-1
 pilot wait-for --id delete-task-1 --state visible
 pilot click --id delete-task-1

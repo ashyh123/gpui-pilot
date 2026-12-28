@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Unpainted controls reported as clickable (0.2.2 regression)**: real elements that are laid out but not visibly painted (such as a hover-revealed button at zero opacity) no longer fall through to the synthetic-node path, where they were listed with an empty `id` and `hit: true`. Adds `Window::ui_review_unpainted` to both GPUI patches; synthetic AccessKit nodes are unaffected.
+
 ## [0.2.2] - 2026-12-24
 
 Patch release adding synthetic AccessKit subtree support (`a11y_synthetic_children`) for `longbridge/nsh` and custom GPUI elements without activating OS assistive technologies, plus the merged `0xfe-project/eta#1772` upstream fix verified live with GPUI Pilot.

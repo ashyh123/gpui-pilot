@@ -238,7 +238,7 @@ index 1e993e6..40c9b9e 100644
      }
 
      /// Requests that the operating system draw attention to this window.
-@@ -8039,7 +8087,78 @@ impl Window {
+@@ -8039,7 +8087,84 @@ impl Window {
      ///
      /// See the [accessibility guide](https://gpui.rs/docs/app/accessibility/) for an overview.
      pub fn is_a11y_active(&self) -> bool {
@@ -271,6 +271,12 @@ index 1e993e6..40c9b9e 100644
 +    /// Painted div for an accessibility node.
 +    pub fn ui_review_control(&self, id: accesskit::NodeId) -> Option<&ReviewControl> {
 +        self.review_controls.get(&id)
++    }
++
++    /// Whether `id` belongs to a real element that was laid out but not visibly
++    /// painted (e.g. zero opacity). Synthetic nodes never have `node_bounds`.
++    pub fn ui_review_unpainted(&self, id: accesskit::NodeId) -> bool {
++        self.a11y.node_bounds.contains_key(&id) && !self.review_controls.contains_key(&id)
 +    }
 +
 +    /// Use GPUI's actual z-order, clipping and pointer occlusion rules.
