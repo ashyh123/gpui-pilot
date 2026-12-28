@@ -1112,9 +1112,11 @@ mod tests {
         assert_eq!(matching_subscribers(entries, 2), vec!["conn-overlay-only"]);
         assert!(matching_subscribers(entries, 99).is_empty());
 
-        let state = |e: &[(bool, u64, Option<u64>, &str)]| {
-            e.iter().map(|&(closed, p, o, _)| (closed, p, o))
-        };
+        fn state<'a>(
+            entries: &'a [(bool, u64, Option<u64>, &'static str)],
+        ) -> impl Iterator<Item = (bool, u64, Option<u64>)> + 'a {
+            entries.iter().map(|&(closed, p, o, _)| (closed, p, o))
+        }
         assert!(any_active_watcher(state(&entries), 1));
         assert!(any_active_watcher(state(&entries), 10));
         assert!(!any_active_watcher(state(&entries), 99));

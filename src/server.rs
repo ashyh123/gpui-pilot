@@ -1,15 +1,30 @@
 //! Built-in local IPC JSON-RPC server and optional GPUI foreground bridge.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::protocol::PilotError;
 use crate::transport::{TransportListener, TransportStream};
+
+/// Requests carry at most 8 KiB of text plus a selector, so 1 MiB is generous.
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often blocked connection threads check for shutdown and peer disconnect.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Unix reports partial writes on timeout, so short slices are safe there. Cancelling a
+/// Windows overlapped write may lose the transferred count, so wait the full budget.
+const WRITE_SLICE: Duration = if cfg!(windows) {
+    WRITE_STALL_TIMEOUT
+} else {
+    POLL_INTERVAL
+};
 
 /// Configuration for [`UnixRpcServer`].
 #[derive(Debug, Clone)]
@@ -114,13 +129,124 @@ pub type RpcHandler = Arc<dyn Fn(Value, RpcResponder) + Send + Sync + 'static>;
 /// Optional observer notified with each UI RPC request and its reply before returning to the client.
 pub type RpcObserver = Arc<dyn Fn(&Value, &Result<Value, PilotError>) + Send + Sync + 'static>;
 
-type ScopedRequest = (u64, Option<(Value, RpcResponder)>);
+const TICKET_PENDING: u8 = 0;
+const TICKET_STARTED: u8 = 1;
+const TICKET_CANCELLED: u8 = 2;
 
+/// Decides exactly once whether a queued request runs or is abandoned.
+///
+/// The connection thread cancels when nobody can receive the reply any more; the
+/// executor must [`begin`](Self::begin) before causing any side effect.
+#[derive(Clone, Default)]
+struct RequestTicket(Arc<AtomicU8>);
+
+impl RequestTicket {
+    fn transition(&self, to: u8) -> bool {
+        self.0
+            .compare_exchange(TICKET_PENDING, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Claim the request for execution. `false` means it was abandoned and must not run.
+    fn begin(&self) -> bool {
+        self.transition(TICKET_STARTED)
+    }
+
+    /// Abandon the request. `false` means it already started, so its outcome is unknown.
+    fn cancel(&self) -> bool {
+        self.transition(TICKET_CANCELLED)
+    }
+}
+
+struct QueuedRequest {
+    params: Value,
+    respond: RpcResponder,
+    ticket: RequestTicket,
+}
+
+/// A request on a connection, or `None` once that connection has closed.
+type ScopedRequest = (u64, Option<QueuedRequest>);
+
+type ConnectionHandler = Box<dyn Fn(QueuedRequest)>;
+
+enum LineRead {
+    /// `buf` holds a complete request (or the final unterminated one).
+    Line,
+    /// More bytes are needed. `buf` keeps what has arrived so far.
+    Partial,
+    TooLong,
+    Eof,
+}
+
+/// Read one chunk of a newline-delimited request into `buf`.
+///
+/// On a read timeout the bytes already in `buf` stay valid, so a request split across
+/// timeouts is resumed by calling again with the same buffer.
+fn read_request_chunk(
+    reader: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<LineRead> {
+    let available = reader.fill_buf()?;
+    if available.is_empty() {
+        return Ok(if buf.is_empty() {
+            LineRead::Eof
+        } else {
+            LineRead::Line
+        });
+    }
+    let newline = available.iter().position(|byte| *byte == b'\n');
+    let used = newline.map_or(available.len(), |ix| ix + 1);
+    if buf.len() + used > max_bytes {
+        return Ok(LineRead::TooLong);
+    }
+    buf.extend_from_slice(&available[..used]);
+    reader.consume(used);
+    Ok(if newline.is_some() {
+        LineRead::Line
+    } else {
+        LineRead::Partial
+    })
+}
+
+fn is_timeout(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+/// Write a whole reply, giving up when the peer stalls or the server stops.
+fn write_bytes(writer: &mut impl Write, mut bytes: &[u8], shutdown: &AtomicBool) -> bool {
+    let mut stalled_since = Instant::now();
+    while !bytes.is_empty() {
+        match writer.write(bytes) {
+            Ok(0) => return false,
+            Ok(n) => {
+                bytes = &bytes[n..];
+                stalled_since = Instant::now();
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if is_timeout(&e) => {
+                if shutdown.load(Ordering::Relaxed)
+                    || stalled_since.elapsed() >= WRITE_STALL_TIMEOUT
+                {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    writer.flush().is_ok()
+}
+
+/// Returns `false` when the connection can no longer be used.
 fn write_reply(
-    writer: &Arc<std::sync::Mutex<TransportStream>>,
+    writer: &mut TransportStream,
     id: Value,
     result: Result<Value, PilotError>,
-) {
+    shutdown: &AtomicBool,
+) -> bool {
     let payload = match result {
         Ok(value) => json!({ "id": id, "result": value }),
         Err(err) => json!({
@@ -135,17 +261,66 @@ fn write_reply(
         r#"{"id":null,"error":{"code":"failed","message":"serialize reply failed"}}"#.to_owned()
     });
     line.push('\n');
-    if let Ok(mut guard) = writer.lock() {
-        let _ = guard.write_all(line.as_bytes());
-        let _ = guard.flush();
+    write_bytes(writer, line.as_bytes(), shutdown)
+}
+
+/// Wait for a reply without outliving the client or the server.
+///
+/// Returns `None` when the peer is gone. In every early exit the ticket is cancelled first,
+/// so a request that has not started yet can never run later.
+fn wait_for_reply(
+    replies: &Receiver<Result<Value, PilotError>>,
+    ticket: &RequestTicket,
+    timeout: Duration,
+    shutdown: &AtomicBool,
+    peer_closed: impl Fn() -> bool,
+) -> Option<Result<Value, PilotError>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match replies.recv_timeout(remaining.min(POLL_INTERVAL)) {
+            Ok(reply) => return Some(reply),
+            Err(RecvTimeoutError::Disconnected) => {
+                return Some(Err(PilotError::failed("handler dropped responder")));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let stopping = shutdown.load(Ordering::Relaxed);
+        if stopping || Instant::now() >= deadline {
+            let cancelled = ticket.cancel();
+            // The reply may have landed between the timeout and this check.
+            if let Ok(reply) = replies.try_recv() {
+                return Some(reply);
+            }
+            let reason = if stopping {
+                "server stopped"
+            } else {
+                "handler timed out"
+            };
+            let effect = if cancelled {
+                "the request was not executed"
+            } else {
+                "the request had already started, so its outcome is unknown"
+            };
+            let message = format!("{reason}; {effect}");
+            return Some(Err(if stopping {
+                PilotError::disconnected(message)
+            } else {
+                PilotError::failed(message)
+            }));
+        }
+        if peer_closed() {
+            ticket.cancel();
+            return None;
+        }
     }
 }
 
 fn serve_connection(
     stream: TransportStream,
-    config: Arc<ServerConfig>,
-    handler: RpcHandler,
-    shutdown: Arc<AtomicBool>,
+    config: &ServerConfig,
+    handler: ConnectionHandler,
+    shutdown: &AtomicBool,
 ) {
     if !stream.peer_same_user() {
         return;
@@ -153,88 +328,83 @@ fn serve_connection(
     // On macOS/BSD, accepted streams inherit O_NONBLOCK from a nonblocking listener.
     // Restore blocking mode so large replies (e.g. PNG screenshots) don't hit WouldBlock.
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let Ok(writer_stream) = stream.try_clone() else {
+    let _ = stream.set_read_timeout(Some(POLL_INTERVAL));
+    let _ = stream.set_write_timeout(Some(WRITE_SLICE));
+    let Ok(mut writer) = stream.try_clone() else {
         return;
     };
-    let writer = Arc::new(std::sync::Mutex::new(writer_stream));
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut line = Vec::new();
 
     while !shutdown.load(Ordering::Relaxed) {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                continue;
+        match read_request_chunk(&mut reader, &mut line, MAX_REQUEST_BYTES) {
+            Ok(LineRead::Line) => {}
+            Ok(LineRead::Partial) => continue,
+            Ok(LineRead::Eof) => break,
+            Ok(LineRead::TooLong) => {
+                // The rest of the line cannot be resynchronized, so close the connection.
+                let err = PilotError::bad_request(format!(
+                    "request exceeds the {MAX_REQUEST_BYTES} byte limit"
+                ));
+                write_reply(&mut writer, Value::Null, Err(err), shutdown);
+                break;
             }
+            Err(e) if is_timeout(&e) || e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
-        let trimmed = line.trim();
+        let request = std::mem::take(&mut line);
+        let trimmed = request.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        let req: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(e) => {
-                write_reply(
-                    &writer,
-                    Value::Null,
-                    Err(PilotError::bad_request(format!("invalid JSON: {e}"))),
-                );
-                continue;
+        let (id, reply) = match serde_json::from_slice::<Value>(trimmed) {
+            Err(e) => (
+                Value::Null,
+                Err(PilotError::bad_request(format!("invalid JSON: {e}"))),
+            ),
+            Ok(req) => {
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                let is_ui_method = method == config.method
+                    || (config.accept_legacy_method && method == "dev_verify_ui");
+                let reply = if method == "hello" {
+                    Ok(json!({
+                        "protocol": 1,
+                        "server": "gpui-pilot",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "capabilities": {
+                            "capture": crate::supports_capture(),
+                            "multi_subscriber": true,
+                        },
+                    }))
+                } else if is_ui_method {
+                    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let ticket = RequestTicket::default();
+                    handler(QueuedRequest {
+                        params,
+                        respond: Box::new(move |res| {
+                            let _ = tx.send(res);
+                        }),
+                        ticket: ticket.clone(),
+                    });
+                    let Some(reply) =
+                        wait_for_reply(&rx, &ticket, REQUEST_TIMEOUT, shutdown, || {
+                            writer.peer_closed()
+                        })
+                    else {
+                        break;
+                    };
+                    reply
+                } else {
+                    Err(PilotError::bad_request(format!("Unknown method: {method}")))
+                };
+                (id, reply)
             }
         };
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        if method == "hello" {
-            write_reply(
-                &writer,
-                id,
-                Ok(json!({
-                    "protocol": 1,
-                    "server": "gpui-pilot",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "capabilities": {
-                        "capture": crate::supports_capture(),
-                        "multi_subscriber": true,
-                    },
-                })),
-            );
-            continue;
+        if !write_reply(&mut writer, id, reply, shutdown) {
+            break;
         }
-
-        let is_ui_method =
-            method == config.method || (config.accept_legacy_method && method == "dev_verify_ui");
-        if !is_ui_method {
-            write_reply(
-                &writer,
-                id,
-                Err(PilotError::bad_request(format!("Unknown method: {method}"))),
-            );
-            continue;
-        }
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        handler(
-            params,
-            Box::new(move |res| {
-                let _ = tx.send(res);
-            }),
-        );
-        let reply = rx
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap_or_else(|_| Err(PilotError::failed("handler timed out or dropped responder")));
-        write_reply(&writer, id, reply);
     }
 }
 
@@ -253,6 +423,9 @@ pub type RpcServer = UnixRpcServer;
 
 impl UnixRpcServer {
     /// Bind a private local IPC endpoint at `config.socket_path` and start serving requests.
+    ///
+    /// `handler` runs on the connection thread, and the request counts as started once it is
+    /// called. [`Self::stop`] does not wait for a responder the handler has kept for later.
     pub fn bind<F>(config: ServerConfig, handler: F) -> Result<Self, PilotError>
     where
         F: Fn(Value, RpcResponder) + Send + Sync + 'static,
@@ -270,8 +443,10 @@ impl UnixRpcServer {
         F: Fn(Value, RpcResponder) + Send + Sync + 'static,
     {
         Self::bind_scoped(config, observer, move |(_, request)| {
-            if let Some((params, respond)) = request {
-                handler(params, respond);
+            if let Some(request) = request {
+                if request.ticket.begin() {
+                    handler(request.params, request.respond);
+                }
             }
         })
     }
@@ -313,21 +488,19 @@ impl UnixRpcServer {
                                     let send = h.clone();
                                     serve_connection(
                                         stream,
-                                        cfg,
-                                        Arc::new(move |params, respond| {
-                                            let wrapped: RpcResponder = match obs.clone() {
-                                                Some(observer) => {
-                                                    let params_copy = params.clone();
-                                                    Box::new(move |res| {
-                                                        observer(&params_copy, &res);
-                                                        respond(res);
-                                                    })
-                                                }
-                                                None => respond,
-                                            };
-                                            send((id, Some((params, wrapped))));
+                                        &cfg,
+                                        Box::new(move |mut request| {
+                                            if let Some(observer) = obs.clone() {
+                                                let params = request.params.clone();
+                                                let respond = request.respond;
+                                                request.respond = Box::new(move |res| {
+                                                    observer(&params, &res);
+                                                    respond(res);
+                                                });
+                                            }
+                                            send((id, Some(request)));
                                         }),
-                                        sd,
+                                        &sd,
                                     );
                                     h((id, None));
                                 })
@@ -367,6 +540,9 @@ impl UnixRpcServer {
     }
 
     /// Stop accepting new connections, join the accept and connection threads, and clean up the endpoint.
+    ///
+    /// Requests that have not started are abandoned, never executed later. This does not wait
+    /// for in-flight handlers, so it is safe to call from the thread that runs them.
     pub fn stop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         self._registration.take();
@@ -499,7 +675,11 @@ mod gpui_server {
                 while let Some(batch) = rx.recv_batch().await {
                     for (connection, req) in batch {
                         match req {
-                            Some((params, respond)) => {
+                            // The client left, timed out, or the server stopped.
+                            Some(request) if !request.ticket.begin() => {}
+                            Some(QueuedRequest {
+                                params, respond, ..
+                            }) => {
                                 let host_ref = Arc::clone(&host);
                                 cx.update(|cx| {
                                     if params["op"] == "timeline" {
@@ -878,6 +1058,190 @@ mod tests {
         assert_eq!(log[1].0["op"], "observe");
         assert!(!log[1].1);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Binds a server whose requests stay queued until the test drains them, like a UI
+    /// thread that is busy.
+    fn queued_server(
+        name: &str,
+    ) -> (
+        super::UnixRpcServer,
+        super::WakeReceiver<super::ScopedRequest>,
+        std::path::PathBuf,
+    ) {
+        let dir = std::env::temp_dir().join(format!("gp-{name}-{}", std::process::id()));
+        crate::transport::ensure_private_dir(&dir).expect("private dir");
+        let sock = crate::transport::default_auto_endpoint_path(&dir, name, std::process::id())
+            .expect("endpoint");
+        let (tx, rx) = wake_queue();
+        let server =
+            super::UnixRpcServer::bind_scoped(super::ServerConfig::new(sock), None, move |msg| {
+                tx.send(msg)
+            })
+            .expect("bind");
+        (server, rx, dir)
+    }
+
+    fn drain(rx: &super::WakeReceiver<super::ScopedRequest>) -> Vec<super::ScopedRequest> {
+        let (waker, _) = make_waker();
+        match pin!(rx.recv_batch()).poll(&mut Context::from_waker(&waker)) {
+            Poll::Ready(Some(batch)) => batch,
+            _ => Vec::new(),
+        }
+    }
+
+    fn drain_until(
+        rx: &super::WakeReceiver<super::ScopedRequest>,
+        done: impl Fn(&[super::ScopedRequest]) -> bool,
+    ) -> Vec<super::ScopedRequest> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while !done(&seen) {
+            assert!(Instant::now() < deadline, "timed out draining requests");
+            seen.extend(drain(rx));
+            thread::sleep(Duration::from_millis(5));
+        }
+        seen
+    }
+
+    const CLICK: &[u8] = b"{\"id\":1,\"method\":\"pilot\",\"params\":{\"op\":\"click\"}}\n";
+
+    #[test]
+    fn queued_request_is_abandoned_when_the_client_disconnects() {
+        use std::io::Write;
+        let (server, rx, dir) = queued_server("gone");
+        let mut client =
+            crate::transport::TransportStream::connect(server.socket_path()).expect("connect");
+        client.write_all(CLICK).expect("write");
+        let mut seen = drain_until(&rx, |seen| !seen.is_empty());
+        drop(client);
+        // The close notification follows the request, so timelines are still released.
+        seen.extend(drain_until(&rx, |seen| {
+            seen.iter().any(|(_, request)| request.is_none())
+        }));
+        let request = seen.remove(0).1.expect("request");
+        assert_eq!(request.params["op"], "click");
+        assert!(!request.ticket.begin(), "abandoned click must not run");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_abandons_queued_requests_without_waiting_for_them() {
+        use std::io::{Read, Write};
+        let (mut server, rx, dir) = queued_server("stop");
+        let mut client =
+            crate::transport::TransportStream::connect(server.socket_path()).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        client.write_all(CLICK).expect("write");
+        let mut seen = drain_until(&rx, |seen| !seen.is_empty());
+
+        let start = Instant::now();
+        server.stop();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "stop took {:?}",
+            start.elapsed()
+        );
+        let request = seen.remove(0).1.expect("request");
+        assert!(!request.ticket.begin(), "abandoned click must not run");
+
+        // Windows discards unread pipe data when the server closes its end.
+        if cfg!(unix) {
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).expect("reply");
+            assert!(reply.contains("not executed"), "{reply}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn timed_out_request_reports_whether_it_started() {
+        use super::{wait_for_reply, RequestTicket};
+        let shutdown = std::sync::atomic::AtomicBool::new(false);
+        for started in [false, true] {
+            let (_tx, rx) = std::sync::mpsc::channel();
+            let ticket = RequestTicket::default();
+            if started {
+                assert!(ticket.begin());
+            }
+            let err = wait_for_reply(&rx, &ticket, Duration::from_millis(20), &shutdown, || false)
+                .expect("peer is connected")
+                .unwrap_err();
+            assert_eq!(err.message.contains("not executed"), !started, "{err}");
+            assert!(!ticket.begin(), "a request never starts after its timeout");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn half_closed_client_still_gets_its_reply() {
+        use std::io::{Read, Write};
+        let (server, rx, dir) = queued_server("half");
+        let mut client =
+            std::os::unix::net::UnixStream::connect(server.socket_path()).expect("connect");
+        client.write_all(CLICK).expect("write");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("half close");
+        let mut seen = drain_until(&rx, |seen| !seen.is_empty());
+        // Outlast several disconnect checks before answering.
+        thread::sleep(super::POLL_INTERVAL * 3);
+        let request = seen.remove(0).1.expect("request");
+        assert!(request.ticket.begin());
+        (request.respond)(Ok(serde_json::json!({ "dispatched": true })));
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).expect("reply");
+        assert!(reply.contains("dispatched"), "{reply}");
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_requests_are_reassembled_and_oversized_ones_rejected() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = std::env::temp_dir().join(format!("gp-split-{}", std::process::id()));
+        crate::transport::ensure_private_dir(&dir).expect("private dir");
+        let sock = crate::transport::default_auto_endpoint_path(&dir, "split", std::process::id())
+            .expect("endpoint");
+        let _server =
+            super::UnixRpcServer::bind(super::ServerConfig::new(&sock), |params, respond| {
+                respond(Ok(params));
+            })
+            .expect("bind");
+        let connect = || {
+            let stream = crate::transport::TransportStream::connect(&sock).expect("connect");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            BufReader::new(stream)
+        };
+
+        let request =
+            "{\"id\":7,\"method\":\"pilot\",\"params\":{\"text\":\"\u{4f60}\"}}\n".as_bytes();
+        // Split inside the multi-byte character, across several read timeouts.
+        let split = request.iter().position(|b| !b.is_ascii()).unwrap() + 1;
+        let mut client = connect();
+        client.get_mut().write_all(&request[..split]).unwrap();
+        thread::sleep(super::POLL_INTERVAL * 3);
+        client.get_mut().write_all(&request[split..]).unwrap();
+        let mut reply = String::new();
+        client.read_line(&mut reply).expect("reply");
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["result"]["text"], "\u{4f60}");
+
+        let mut client = connect();
+        // The server may close before the write finishes.
+        let _ = client
+            .get_mut()
+            .write_all(&vec![b'x'; super::MAX_REQUEST_BYTES + 1]);
+        let mut reply = String::new();
+        client.read_line(&mut reply).expect("reply");
+        assert!(reply.contains("byte limit"), "{reply}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

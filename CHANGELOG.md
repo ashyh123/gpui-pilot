@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Unpainted controls reported as clickable (0.2.2 regression)**: real elements that are laid out but not visibly painted (such as a hover-revealed button at zero opacity) no longer fall through to the synthetic-node path, where they were listed with an empty `id` and `hit: true`. Adds `Window::ui_review_unpainted` to both GPUI patches; synthetic AccessKit nodes are unaffected.
+- **Abandoned requests no longer run later**: a queued action is dropped when its client disconnects, times out, or the server stops. Timeout errors now say whether the request had started.
+- **`stop()` no longer freezes the app**: stopping from the GPUI thread with a request in flight used to block for up to 30 seconds.
+- **Split requests**: a request arriving in pieces more than 50 ms apart is reassembled instead of failing as invalid JSON. Requests over 1 MiB are rejected.
+- **`gpui-pilot-shell` dead-click detection** works when no window is selected.
+- **`gpui-pilot-shell` zero-bounds detection** now receives collapsed controls, reported as `ext.zero_sized_controls` in observations.
+- **`gpui_pilot_shell::attach_from_env`** returns `Ok(None)` in release builds, as documented for `PilotServer::start_from_env`.
 
 ## [0.2.2] - 2026-12-24
 

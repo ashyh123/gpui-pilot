@@ -41,6 +41,19 @@ impl Stream {
     pub(super) fn peer_same_user(&self) -> bool {
         peer_same_uid(&self.0)
     }
+
+    /// `POLLHUP` means both directions are gone. A client that only shut down its
+    /// write half (`printf ... | nc -U`) is still waiting for the reply.
+    pub(super) fn peer_closed(&self) -> bool {
+        let mut fd = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one valid pollfd and a zero timeout never blocks.
+        let ready = unsafe { libc::poll(&mut fd, 1, 0) };
+        ready > 0 && fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+    }
 }
 
 impl Read for &Stream {
