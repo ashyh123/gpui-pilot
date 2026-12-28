@@ -258,3 +258,60 @@ fn rpc_observer_auto_wires_occlusion_dead_click_and_redacted_errors() {
 
     server.stop();
 }
+
+fn rules_after(frame: Value, click: Option<Value>) -> Vec<(String, u64)> {
+    let monitor = ShellBugMonitor::new(ShellHostConfig::default(), None);
+    let observe = monitor.rpc_observer();
+    let params = json!({ "op": "observe" });
+    let frame = Ok(frame);
+    observe(&params, &frame);
+    if let Some(click) = click {
+        observe(&click, &Ok(json!({ "dispatched": true, "frame": 1 })));
+    }
+    for _ in 0..3 {
+        observe(&params, &frame);
+    }
+    let collector = monitor.collector();
+    let guard = collector.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .findings()
+        .iter()
+        .map(|f| (f.rule_id.clone(), f.window))
+        .collect()
+}
+
+#[test]
+fn dead_click_is_detected_without_a_pinned_window() {
+    // The overlay (surface 9) receives input while frames belong to primary window 7.
+    for surface in [7, 9] {
+        let frame = json!({
+            "ready": true, "window": 7, "surface": surface, "frame": 1, "state": {},
+            "nodes": [{
+                "key": "1", "id": "save", "role": "Button", "token": "t",
+                "bounds": [0, 0, 80, 30], "clickable": true, "hit": true
+            }]
+        });
+        let click = json!({
+            "op": "click", "guard": { "surface": surface, "token": "t", "id": "save" }
+        });
+        assert_eq!(
+            rules_after(frame, Some(click)),
+            [(RULE_DEAD_CLICK.to_owned(), 7)],
+            "surface {surface}"
+        );
+    }
+}
+
+#[test]
+fn zero_sized_controls_omitted_from_nodes_are_reported() {
+    let frame = json!({
+        "ready": true, "window": 7, "surface": 7, "frame": 1, "state": {}, "nodes": [],
+        "ext": { "zero_sized_controls": [
+            { "id": "collapsed", "role": "Button", "bounds": [10, 10, 0, 30] }
+        ] }
+    });
+    assert_eq!(
+        rules_after(frame, None),
+        [(RULE_OCCLUDED_OR_ZERO_BOUNDS.to_owned(), 7)]
+    );
+}

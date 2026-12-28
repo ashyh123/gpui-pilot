@@ -34,8 +34,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
-    WaitNamedPipeW, NMPWAIT_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES,
+    PeekNamedPipe, WaitNamedPipeW, NMPWAIT_NOWAIT, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, ResetEvent,
@@ -592,6 +592,21 @@ impl Stream {
         let peer_sid = token_user_sid(&peer_buf);
         let self_sid = token_user_sid(&self_buf);
         unsafe { EqualSid(peer_sid, self_sid) != 0 }
+    }
+
+    pub(super) fn peer_closed(&self) -> bool {
+        // SAFETY: a null buffer with zero length only queries the pipe state.
+        let ok = unsafe {
+            PeekNamedPipe(
+                self.handle.raw(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        ok == 0 && is_pipe_eof(last_win32_error())
     }
 }
 

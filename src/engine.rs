@@ -161,6 +161,37 @@ pub fn control(
     Some((value, position))
 }
 
+/// Describe an enabled interactive control that layout collapsed to nothing.
+///
+/// [`control`] omits these because they cannot be targeted, so they are reported separately
+/// for diagnostics instead of appearing as actionable nodes.
+fn zero_sized_control(window: &Window, id: NodeId, n: &Node) -> Option<Value> {
+    let r = n.bounds()?;
+    if n.role() == Role::Window
+        || n.is_hidden()
+        || n.is_disabled()
+        || window.ui_review_unpainted(id)
+        || !crate::protocol::is_zero_sized(r.x0, r.y0, r.x1, r.y1)
+    {
+        return None;
+    }
+    let painted = window.ui_review_control(id);
+    if !n.supports_action(Action::Click) && !painted.is_some_and(|c| c.handles_pointer) {
+        return None;
+    }
+    let scale = f64::from(window.scale_factor().max(1.0));
+    Some(json!({
+        "id": painted.map_or_else(|| n.author_id().unwrap_or_default(), |c| c.id.as_str()),
+        "role": format!("{:?}", n.role()),
+        "bounds": [
+            r.x0 / scale,
+            r.y0 / scale,
+            (r.x1 - r.x0).max(0.0) / scale,
+            (r.y1 - r.y0).max(0.0) / scale,
+        ],
+    }))
+}
+
 fn compute_guard_token(value: &mut Value, root: bool, focus: Option<NodeId>, context: &Value) {
     if root {
         value["focus_key"] = json!(focus.map(|f| f.0.to_string()));
@@ -364,6 +395,7 @@ fn observe_surface<H: UiReviewHost>(
     let mut base_image = None;
     let mut overlay_layer = None;
     let mut nodes = Vec::new();
+    let mut zero_sized = Vec::new();
     let mut focus = "control";
     let mut focus_state = "none";
     let mut frames = Vec::new();
@@ -401,6 +433,8 @@ fn observe_surface<H: UiReviewHost>(
                             if let Some((value, _)) = control(window, *id, node, focused, &context)
                             {
                                 nodes.push(value);
+                            } else if let Some(value) = zero_sized_control(window, *id, node) {
+                                zero_sized.push(value);
                             }
                         }
                     }
@@ -446,6 +480,9 @@ fn observe_surface<H: UiReviewHost>(
         "nodes": nodes,
         "state": surface.state,
     });
+    if !zero_sized.is_empty() {
+        value["ext"] = json!({ "zero_sized_controls": zero_sized });
+    }
     let shell_regions = host.shell_regions(cx);
     if !shell_regions.is_empty() {
         value["shell_regions"] = serde_json::to_value(shell_regions)

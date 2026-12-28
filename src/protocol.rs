@@ -202,6 +202,14 @@ pub fn scale_accesskit_bounds(
     (w > 0.0 && h > 0.0).then_some([cx0, cy0, w, h])
 }
 
+/// Whether layout gave a node no area at all.
+///
+/// Call this with unclipped AccessKit bounds. Clipped bounds are also empty for healthy
+/// controls that are merely scrolled out of view.
+pub fn is_zero_sized(x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    [x0, y0, x1, y1].iter().all(|v| v.is_finite()) && (x1 <= x0 || y1 <= y0)
+}
+
 pub const WAIT_STATES: &[&str] = &["visible", "hidden", "focused", "enabled", "disabled", "hit"];
 
 pub const FILTERS: &[&str] = &[
@@ -1539,6 +1547,15 @@ mod tests {
             assert!(!degenerate.intersects(&rect));
             assert!(!rect.intersects(&degenerate));
         }
+    }
+
+    #[test]
+    fn zero_sized_ignores_offscreen_and_non_finite_bounds() {
+        assert!(is_zero_sized(10.0, 10.0, 10.0, 30.0));
+        assert!(is_zero_sized(10.0, 10.0, 90.0, 10.0));
+        // Scrolled out of view, but laid out normally.
+        assert!(!is_zero_sized(10.0, -500.0, 90.0, -470.0));
+        assert!(!is_zero_sized(f64::NAN, 0.0, 0.0, 0.0));
     }
 
     #[test]

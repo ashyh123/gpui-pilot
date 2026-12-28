@@ -55,6 +55,13 @@ impl TransportStream {
     pub fn peer_same_user(&self) -> bool {
         self.0.peer_same_user()
     }
+
+    /// Whether the peer closed the whole connection, checked without blocking or consuming data.
+    ///
+    /// A Unix peer that only shut down its write half still counts as connected.
+    pub fn peer_closed(&self) -> bool {
+        self.0.peer_closed()
+    }
 }
 
 impl Read for TransportStream {

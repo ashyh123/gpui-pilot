@@ -18,6 +18,25 @@ const ACTION_OPS: &[&str] = &["click", "type", "press", "drag", "scroll", "resiz
 struct BridgeState {
     seq: u64,
     last_state_hash: HashMap<u64, u64>,
+    /// Input surface to window, learned from frames.
+    surface_windows: HashMap<u64, u64>,
+}
+
+impl BridgeState {
+    /// Actions omit `window` unless the client pinned one, but always carry `guard.surface`.
+    /// Resolve it to the window its frames were recorded under so detectors can pair them.
+    fn action_window(&self, params: &Value) -> u64 {
+        if let Some(window) = params.get("window").and_then(Value::as_u64) {
+            return window;
+        }
+        let surface = params.pointer("/guard/surface").and_then(Value::as_u64);
+        surface.map_or(0, |surface| {
+            self.surface_windows
+                .get(&surface)
+                .copied()
+                .unwrap_or(surface)
+        })
+    }
 }
 
 struct Fnv1a64(u64);
@@ -126,6 +145,29 @@ fn parse_nodes(raw_nodes: Option<&Vec<Value>>) -> (Vec<ControlSample>, Option<St
     (nodes, focused_id)
 }
 
+/// Controls the engine left out of `nodes` because layout gave them no area.
+fn parse_zero_sized(val: &Value) -> impl Iterator<Item = ControlSample> + '_ {
+    let text = |raw: &Value, key: &str| {
+        raw.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    val.pointer("/ext/zero_sized_controls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(move |raw| ControlSample {
+            id: text(raw, "id"),
+            role: text(raw, "role"),
+            clickable: true,
+            disabled: false,
+            hit: false,
+            bounds: parse_bounds(raw.get("bounds")),
+            hidden: false,
+        })
+}
+
 fn compute_state_hash(
     val: &Value,
     focus_state: Option<&str>,
@@ -217,7 +259,8 @@ impl ShellBugMonitor {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 let raw_nodes = val.get("nodes").and_then(Value::as_array);
-                let (nodes, focused_id) = parse_nodes(raw_nodes);
+                let (mut nodes, focused_id) = parse_nodes(raw_nodes);
+                nodes.extend(parse_zero_sized(val));
                 let state_hash = compute_state_hash(
                     val,
                     focus_state.as_deref(),
@@ -233,6 +276,9 @@ impl ShellBugMonitor {
                 let (seq, diff_empty) = {
                     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
                     st.seq = st.seq.saturating_add(1);
+                    if let Some(surface) = val.get("surface").and_then(Value::as_u64) {
+                        st.surface_windows.insert(surface, window);
+                    }
                     let prev = st.last_state_hash.insert(window, state_hash);
                     (st.seq, prev == Some(state_hash))
                 };
@@ -269,15 +315,14 @@ impl ShellBugMonitor {
             }
 
             if ACTION_OPS.contains(&op) {
-                let window = params.get("window").and_then(Value::as_u64).unwrap_or(0);
                 let target_id = params
                     .pointer("/guard/id")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                let seq = {
+                let (seq, window) = {
                     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
                     st.seq = st.seq.saturating_add(1);
-                    st.seq
+                    (st.seq, st.action_window(params))
                 };
 
                 let (kind, message) = match reply {
@@ -315,7 +360,22 @@ impl ShellBugMonitor {
     }
 }
 
+/// Release builds never open the control socket, matching `PilotServer::start_from_env`.
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    any(feature = "gpui", feature = "gpui-fast")
+))]
+fn debug_builder_from_env() -> Option<gpui_pilot::PilotServerBuilder> {
+    if cfg!(debug_assertions) {
+        gpui_pilot::PilotServerBuilder::from_env()
+    } else {
+        None
+    }
+}
+
 /// Starts a `gpui-pilot` server from environment variables with automatic [`ShellBugMonitor`] wiring.
+///
+/// Returns `Ok(None)` in release builds, without installing the panic hook.
 #[cfg(all(
     any(target_os = "macos", target_os = "linux", target_os = "windows"),
     any(feature = "gpui", feature = "gpui-fast")
@@ -328,7 +388,7 @@ pub fn attach_from_env(
     Option<(gpui_pilot::PilotServerHandle, ShellBugMonitor)>,
     gpui_pilot::protocol::PilotError,
 > {
-    let Some(builder) = gpui_pilot::PilotServerBuilder::from_env() else {
+    let Some(builder) = debug_builder_from_env() else {
         return Ok(None);
     };
     let monitor = ShellBugMonitor::new(config, out_root).with_panic_hook();
@@ -336,4 +396,22 @@ pub fn attach_from_env(
         .with_observer(monitor.rpc_observer())
         .start(gpui_pilot::SimpleHost, cx)?;
     Ok(Some((handle, monitor)))
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows"),
+    any(feature = "gpui", feature = "gpui-fast")
+))]
+mod tests {
+    use super::debug_builder_from_env;
+
+    /// Run with `--release` as well: the environment alone must not open the socket there.
+    #[test]
+    fn env_builder_is_available_only_in_debug_builds() {
+        std::env::set_var("GPUI_PILOT_SOCKET", "gpui-pilot-release-gate-test.sock");
+        let enabled = debug_builder_from_env().is_some();
+        std::env::remove_var("GPUI_PILOT_SOCKET");
+        assert_eq!(enabled, cfg!(debug_assertions));
+    }
 }
