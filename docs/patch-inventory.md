@@ -6,7 +6,7 @@ Inventory of all modifications in [`patches/gpui-0.3.0.patch`](../patches/gpui-0
 
 ## 1. Summary Table
 
-Total: **7 hook groups** across **6 files** (345 diff lines in [`patches/gpui-0.3.0.patch`](../patches/gpui-0.3.0.patch)).
+Total: **7 hook groups** across **7 files** (449 patch lines in [`patches/gpui-0.3.0.patch`](../patches/gpui-0.3.0.patch)).
 
 | # | Hook Group | Patched File(s) | Key Symbols Added / Modified | Primary Purpose |
 |---|---|---|---|---|
@@ -110,11 +110,13 @@ Total: **7 hook groups** across **6 files** (345 diff lines in [`patches/gpui-0.
 - **Exact patch file & symbols**:
   - `src/window.rs`: `Window::review_pointer_hitboxes: FxHashSet<HitboxId>`, `pub fn Window::ui_review_hit(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool` (runs `self.rendered_frame.hit_test(position)` over `hit.ids.iter().take(hit.hover_hitbox_count)`, returning `true` if `control.hitbox` is reached before any hitbox in `self.review_pointer_hitboxes`, else `false`), and `pub fn Window::ui_review_handles_pointer(&self, id: accesskit::NodeId, position: Point<Pixels>) -> bool` (returns `true` if `control.handles_pointer` is `true` or an enclosing hitbox after `control.hitbox` in `hit.ids.iter().take(hit.hover_hitbox_count)` is in `self.review_pointer_hitboxes`).
   - `src/elements/div.rs`: inside `Interactivity::paint` (when `window.a11y.inspecting && window.element_opacity() > 0.0`), computes `handles_pointer = !self.click_listeners.is_empty() || !self.mouse_down_listeners.is_empty() || self.drag_listener.is_some()`, and inserts `hit.id` into `window.review_pointer_hitboxes`.
+  - Synthetic nodes (`src/element.rs`, `src/window/a11y.rs`, `Window::review_synthetic`): they have no hitbox, so `Drawable::prepaint` records how many hitboxes existed once their owner was prepainted, plus its content mask. `ui_review_hit` then rejects points outside that mask or under a later hitbox that blocks or handles the pointer.
 - **Call sites in `gpui-pilot`**:
   - [`src/engine.rs`](../src/engine.rs#L54): `sample_hit_point` probes a 2D grid across control bounds using `window.ui_review_hit(id, *p)` to find an unoccluded click/hover point; `control` checks `window.ui_review_handles_pointer(id, p)` to detect `mouse_down`-only / enclosing-trigger buttons.
   - [`src/timeline.rs`](../src/timeline.rs#L632): `target` checks `w.ui_review_hit(*key, pos)` to identify the topmost unoccluded control under a platform pointer event.
 - **Test / smoke-check coverage**:
   - [`examples/demo-app/smoke.sh`](../examples/demo-app/smoke.sh#L101-L132): `click`, `hover`, and modal prompt overlay (`#gpui-pilot-prompt` occluding underlying controls) exercise `ui_review_hit`.
+  - `engine::tests::synthetic_controls_are_hit_only_where_nothing_blocks_them` draws real windows for the synthetic case (needs the `gpui` or `gpui-fast` feature).
 - **Behavior & overhead when disabled**:
   - Guarded by `window.a11y.inspecting` in `div.rs`; `review_pointer_hitboxes` stays empty and `ui_review_hit` / `ui_review_handles_pointer` are never called.
 - **Public GPUI 0.3.0 API status & gap**:

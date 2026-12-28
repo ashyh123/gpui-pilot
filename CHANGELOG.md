@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Covered synthetic controls reported as hittable (0.2.2 regression)**: AccessKit nodes without an element of their own (custom-drawn controls, `nsh` apps) always reported `hit: true` at their center, so a click could land on a dialog in front of them. They now respect occlusion and clipping, and use an uncovered point when partly covered. Changes both GPUI patches; rerun `scripts/prepare-gpui.py`.
 - **Unpainted controls reported as clickable (0.2.2 regression)**: real elements that are laid out but not visibly painted (such as a hover-revealed button at zero opacity) no longer fall through to the synthetic-node path, where they were listed with an empty `id` and `hit: true`. Adds `Window::ui_review_unpainted` to both GPUI patches; synthetic AccessKit nodes are unaffected.
 - **Abandoned requests no longer run later**: a queued action is dropped when its client disconnects, times out, or the server stops. Timeout errors now say whether the request had started.
 - **`stop()` no longer freezes the app**: stopping from the GPUI thread with a request in flight used to block for up to 30 seconds.
